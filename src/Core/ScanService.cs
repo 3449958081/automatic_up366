@@ -29,6 +29,14 @@ public sealed class CourseQuestion
     public string Material { get; set; } = "";
     public string Qt { get; set; } = "";
     public List<(string Id, string Text)> Options { get; set; } = new();
+    /// <summary>
+    /// 作答要求 / 提示（源自 &lt;option direction="..."&gt;）。
+    /// ⚠️ **不是选项**：读后续写（question_type=18）用它放**各段开头语**，与 &lt;option&gt; 的内容是两种语义。
+    /// 客户端自身也把 direction 与 options 并列存放，不混在一起。
+    /// </summary>
+    public List<(string Id, string Text)> Directions { get; set; } = new();
+    /// <summary>字数要求（&lt;wordnum&gt;），非选择题类题目才有。</summary>
+    public string WordNum { get; set; } = "";
     public string Ans { get; set; } = "";
     public string AnsText { get; set; } = "";
     public string Analysis { get; set; } = "";
@@ -151,7 +159,12 @@ public static class ScanService
                             o.TryGetProperty("question_id", out _))
                         {
                             q++;
-                            if (o.TryGetProperty("qtype_id", out var t) && t.GetInt32() == 108) choice++;
+                            // 选择题判定与下方 ParseFlipQuestion 保持一致：108 与 109 都是选择题
+                            // （109 的选项常嵌在 questions_list 里，本级 options 可能为空），旧版只认 108 会少统计
+                            bool isCh = false;
+                            if (o.TryGetProperty("qtype_id", out var t) && (t.GetInt32() == 108 || t.GetInt32() == 109)) isCh = true;
+                            else if (o.TryGetProperty("options", out var op) && op.ValueKind == JsonValueKind.Array && op.GetArrayLength() > 0) isCh = true;
+                            if (isCh) choice++;
                         }
                     }
                     catch { }
@@ -213,11 +226,20 @@ public static class ScanService
     }
 
     // ---------- resources（paper.xml + correctAnswer.xml） ----------
+    /// <summary>
+    /// 取字段的 CDATA 内容。**一个字段可能含多段 CDATA**（读后续写：<c>&lt;answers&gt;</c> 下有多个
+    /// <c>&lt;answer&gt;&lt;![CDATA[一段范文]]&gt;&lt;/answer&gt;</c>），必须全部取出。
+    /// 修复：原实现用 <c>Regex.Match</c> 只取**第一个** CDATA，导致第 2 段及以后被静默丢弃
+    /// （实测课程 2102024302596456459「读后续写」2 段范文只出 1 段）。
+    /// 单段时返回值与原来完全一致。
+    /// </summary>
     static string FieldInner(string inner)
     {
         if (string.IsNullOrEmpty(inner)) return "";
-        var m = Regex.Match(inner, @"<!\[CDATA\[([\s\S]*?)\]\]>");
-        return m.Success ? m.Groups[1].Value : inner;
+        var ms = Regex.Matches(inner, @"<!\[CDATA\[([\s\S]*?)\]\]>");
+        if (ms.Count == 0) return inner;
+        if (ms.Count == 1) return ms[0].Groups[1].Value;
+        return string.Join("\n", ms.Cast<Match>().Select(m => m.Groups[1].Value));
     }
 
     static string StripTags(string s) =>
@@ -227,7 +249,8 @@ public static class ScanService
     {
         public string Title = "";
         public Dictionary<string, (string Name, string Text)> Materials = new();
-        public List<(string Id, string No, string Qt, List<(string Id, string Text)> Opts, string Rid)> Questions = new();
+        public List<(string Id, string No, string Qt, List<(string Id, string Text)> Opts,
+                     List<(string Id, string Text)> Dirs, string WordNum, string Rid)> Questions = new();
     }
 
     static PaperModel ParsePaper(string xml)
@@ -254,10 +277,26 @@ public static class ScanService
                 string no = Regex.Match(e, "<question_no>([\\s\\S]*?)</question_no>").Groups[1].Value;
                 string qt = StripTags(FieldInner(Regex.Match(e, "<question_text>([\\s\\S]*?)</question_text>").Groups[1].Value));
                 var opts = new List<(string, string)>();
-                foreach (Match om in Regex.Matches(e, "<option\\s+id=\"([^\"]+)\">([\\s\\S]*?)</option>"))
-                    opts.Add((om.Groups[1].Value, StripTags(FieldInner(om.Groups[2].Value))));
+                var dirs = new List<(string, string)>();
+                // <option> 有两种写法，**语义完全不同**，不能混为一谈：
+                //   ① 元素内容里有文本 → 真正的**选项**（选择题）
+                //   ② 元素内容为空、文本在 direction 属性里 → **作答要求/提示**
+                //      读后续写（question_type=18）用 ② 放**各段开头语**，它不是候选答案，
+                //      塞进 Options 会让界面把它显示成可选项。
+                // 属性段按「引号内不截断」匹配，不假设属性的个数与顺序
+                // （要求 id=".." 紧跟 > 的写法会整条漏掉形态②）。
+                foreach (Match om in Regex.Matches(e, "<option\\b((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>([\\s\\S]*?)</option>"))
+                {
+                    string attrs = om.Groups[1].Value;
+                    string oid = Regex.Match(attrs, @"\bid=""([^""]*)""").Groups[1].Value;
+                    string text = StripTags(FieldInner(om.Groups[2].Value));
+                    if (text.Length > 0) { opts.Add((oid, text)); continue; }   // 形态①：选项
+                    text = StripTags(Regex.Match(attrs, @"\bdirection=""([^""]*)""").Groups[1].Value);
+                    if (text.Length > 0) dirs.Add((oid, text));                 // 形态②：作答提示
+                }
+                string wordNum = Regex.Match(e, "<wordnum>([^<]*)</wordnum>").Groups[1].Value.Trim();
                 string rid = Regex.Match(e, "<ref_question_id>([^<]+)</ref_question_id>").Groups[1].Value;
-                paper.Questions.Add((id, no, qt, opts, rid));
+                paper.Questions.Add((id, no, qt, opts, dirs, wordNum, rid));
             }
         }
         return paper;
@@ -314,7 +353,8 @@ public static class ScanService
             qs.Add(new CourseQuestion
             {
                 No = q.No, Type = mat.Name, Material = mat.Text, Qt = q.Qt,
-                Options = q.Opts, Ans = a.Ans, AnsText = ansText, Analysis = a.Ana, IsListen = isListen,
+                Options = q.Opts, Directions = q.Dirs, WordNum = q.WordNum,
+                Ans = a.Ans, AnsText = ansText, Analysis = a.Ana, IsListen = isListen,
             });
         }
         return new CourseRecord
@@ -331,6 +371,29 @@ public static class ScanService
         string qt = BankService.StripTags(
             q.TryGetProperty("question_text", out var qtv) && qtv.ValueKind == JsonValueKind.String ? qtv.GetString() ?? ""
             : (qtv.ValueKind == JsonValueKind.Object && qtv.TryGetProperty("text", out var tt) ? tt.GetString() ?? "" : ""));
+
+        // direction / wordnum 与 options 是**并列**字段（客户端自身也是分开存的），不是选项。
+        // direction 可能是字符串，也可能是字符串数组；wordnum 可能是数字或字符串 —— 都容错。
+        var dirs = new List<(string, string)>();
+        if (q.TryGetProperty("direction", out var dirEl))
+        {
+            var texts = dirEl.ValueKind switch
+            {
+                JsonValueKind.String => new List<string> { dirEl.GetString() ?? "" },
+                JsonValueKind.Array => dirEl.EnumerateArray().Select(x => x.GetString() ?? "").ToList(),
+                _ => new List<string>()
+            };
+            int di = 1;
+            foreach (var t in texts)
+            {
+                string s = BankService.StripTags(t);
+                if (s.Length > 0) dirs.Add((di++.ToString(), s));
+            }
+        }
+        string wordNum = q.TryGetProperty("wordnum", out var wnEl)
+            ? (wnEl.ValueKind == JsonValueKind.Number ? wnEl.ToString() : (wnEl.GetString() ?? "").Trim())
+            : "";
+
         if ((q.TryGetProperty("qtype_id", out var tid) && tid.GetInt32() == 108) ||
             (q.TryGetProperty("options", out var optsEl) && optsEl.ValueKind == JsonValueKind.Array && optsEl.GetArrayLength() > 0))
         {
@@ -345,7 +408,11 @@ public static class ScanService
             string ans = q.TryGetProperty("answer_text", out var ae) ? (ae.GetString() ?? "").Trim() : "";
             string ansText = opts.FirstOrDefault(o => o.Item1 == ans).Item2 ?? "";
             string ana = q.TryGetProperty("analysis", out var anEl) ? BankService.StripTags(anEl.GetString() ?? "") : "";
-            return new CourseQuestion { Qt = qt, Options = opts, Ans = ans, AnsText = ansText, Analysis = ana, Type = "选择题" };
+            return new CourseQuestion
+            {
+                Qt = qt, Options = opts, Directions = dirs, WordNum = wordNum,
+                Ans = ans, AnsText = ansText, Analysis = ana, Type = "选择题",
+            };
         }
         // 跟读/听读
         string transcript = "";
@@ -364,7 +431,7 @@ public static class ScanService
             }
             transcript = string.Join("\n", parts);
         }
-        return new CourseQuestion { Qt = qt, Analysis = transcript, IsListen = true, Type = "跟读/听读" };
+        return new CourseQuestion { Qt = qt, Directions = dirs, WordNum = wordNum, Analysis = transcript, IsListen = true, Type = "跟读/听读" };
     }
 
     static CourseRecord ExtractFlipBook(string bookDir)
@@ -443,7 +510,8 @@ public static class ScanService
                         if (!q.TryGetProperty("question_id", out var qidEl)) continue;
                         string qid = qidEl.GetString() ?? "";
                         bool hasOpts = q.TryGetProperty("options", out var oEl) && oEl.ValueKind == JsonValueKind.Array && oEl.GetArrayLength() > 0;
-                        bool isChoice = q.TryGetProperty("qtype_id", out var tEl) && tEl.GetInt32() == 108;
+                        bool isChoice = q.TryGetProperty("qtype_id", out var tEl) &&
+                                        (tEl.GetInt32() == 108 || tEl.GetInt32() == 109);
                         if (hasOpts || isChoice) { Push(src, ParseFlipQuestion(q)); continue; }
                         if (!byQid.TryGetValue(qid, out var qo)) { missingCount++; continue; }
                         if (qo.TryGetProperty("questions_list", out var sub) && sub.ValueKind == JsonValueKind.Array)

@@ -12,3 +12,6 @@ obj/
 # 运行数据 / 本地日志
 *.log
 startup_state.txt
+
+# 开发期界面快照，不发布
+web/_raw.html
