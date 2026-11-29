@@ -25,18 +25,55 @@ public sealed class DomEngine
     private const string QtSel =
         ".u3-question-text, .u3-question-stem, .u3-stem, [class*=\"question-stem\"], .u3-choice__question--text, .u3-fillblank-base__cont, .u3-qst-text-cont";
     private const string NoSel =
-        ".u3-question-no, .u3-question__no, [class*=\"question-no\"], .u3-input__prepared, .u3-input__prepead, .u3-qst-num";
+        ".u3-question-no, .u3-question__no, [class*=\"question-no\"], .u3-input__prepared, .u3-input__prepead, .u3-qst-num, .u3-question-container__ques-order--number";
     private const string InputSel =
         ".u3-input__content--input input, .u3-input__content input, .u3-input__content--input, input[type=\"text\"], textarea.u3-translate__textarea";
 
-    private const int MaxAttempts = 8;        // 单选项点击未确认选中的重试上限（与 OCR 引擎一致）
+    /// <summary>**冻结判定的唯一定义**（内联进各脚本）——"能否作答"的编码点。
+    /// 客户端 <c>toggleFreeze()</c> / 冻结逻辑把 <c>u3-disable</c> 加在题目容器/组件上（exam-zdcs.js 实证；
+    /// 冻结前置条件 = 学生 ∧ ¬提交型页 ∧ ¬练习模式）。判定：元素自身或**任一祖先**（≤40 层）带
+    /// <c>u3-disable</c>（或 disabled 属性）→ 冻结，**不得作答**。
+    /// ⚠️ 以前三处脚本各写一份 <c>closest('.u3compo-qst,.u3-drag-blank,.u3-qst-ans')</c>，加固时只改了一处
+    /// → 点击/填空路径仍漏判（同根因多处改一处的典型，2026-10-02 用户反馈"不能答的时候一直答"）。</summary>
+    private const string JsFrozenBody = @"try {
+    let n = el, d = 0;
+    while (n && n.classList && d < 40) {
+      if (n.classList.contains('u3-disable')) return true;
+      n = n.parentElement; d++;
+    }
+    return false;
+  } catch (e) { return false; }";
+
     private const int MaxNoTargetRounds = 15; // 调试端口连续不可达多少轮后判停
     private const int IntervalFloorMs = 800;  // DOM 读取一轮毫秒级完成，轮询下限远低于 OCR 的 5s
 
-    private readonly Dictionary<string, int> _clickAttempts = new();
+    // 受信任滚轮的单步 deltaY（px）。原为 160 —— 用户实测「不是不下滑，是下滑幅度太小」，
+    //   要求幅度 **≥1.5×** 才够把半屏以下的题真正拉进视口（见 _research/_scroll_probe：夹具把
+    //   deltaY×0.6 转成 transform 位移，故 160→96px/步、240→144px/步）。两处滚轮派发共用本常量，
+    //   避免「同根因多处改一处」的前车之鉴（RevealBelowAsync + TryAdvance 视口外按钮滚入）。
+    private const int WheelStepPx = 240;
+
     private string? _pkLastQ;      // PK 防卡死：连续多轮同一题未推进则告警
     private int _pkSameCount;
     private int _emptyRounds;      // 连续无题轮数（≥3 强制重挑 target，PK 活动开新页）
+
+    // 原先这里有一整套「重试计数生命周期」机制（_clickAttempts / MaxAttempts / 翻页清零 /
+    //   题目重现清零 / 0→N 转换清零），**已整体删除** —— 它的本质是拿「我点了几次」当「答不答」的依据。
+    //   现在唯一判据是客户端标记（u3-disable / u3-selected / u3-right|u3-wrong），每轮重读，不靠计数。
+    private int _submitTries;                             // 空转期提交次数（节流，防连点）
+    private string _ansCursor = "";                       // 一轮多题时的**轮转游标**（上一轮作答到的题 Key）
+    // 推进**只按客户端自己的条件**判，不再用"点失败就退避 N 轮"的糊法（用户口径）。
+    //   客户端实证（exam-zdcs.js `Xt()` 分页绑定）：正式模式（¬isPractise）且非提交型页（¬M）时，
+    //   点"下一页"只 `lt.slideNext()` 滑一下 swiper、并弹「还没有播放这里的音频，暂时不能作答哟~」，
+    //   **流程步（de()）不推进** → 引擎每轮去点它 = 页面一直往后滑（用户侧"一直下一页"）。
+    //   判据（照抄客户端）：`可点"下一页"推进 ⟺ M(window.pageData.submit) || pageConfig.isPractise`；
+    //   其余时候**不点下一页**，只等客户端自己推进（音频停止/倒计时结束会调 `ve()`）。
+    private int _clientBlockedAdvance;                    // 连续「客户端条件不允许推进」轮数（仅用于限频日志）
+
+    /// <summary>把「是否存在 / 是否被冻结」渲染成日志片段。</summary>
+    private static string FmtDis(bool found, bool dis) => !found ? "无" : (dis ? "禁用" : "可用");
+    private const int SubmitTriesCap = 3;
+    private string _lastContentUrl = "";                  // 上次含题目内容的目标页 URL（回退时优先，防挂到客户端壳页）
 
     // v1.5.x：就绪/稳定门控（settle）—— 页面结构连续 ≥2 轮一致才作答，
     // 避免「客户端尚未进入可作答状态 / 翻页加载过渡中」就抢答（反作弊：作答时机须与题面呈现一致）
@@ -44,11 +81,19 @@ public sealed class DomEngine
     private int _settleStable;
 
     // v1.5.x：长页防漏答（P1 回归加固）—— 视口下方未答题的「滚动呈现」有界重试。
-    // 仅在翻页（swiper 索引变化）时复位，使单页内最多尝试 2 次滚动后必 fallthrough 推进，绝不卡死。
+    // 翻页（页面签名变化）时复位；单页内最多尝试 RevealMaxTries 次滚动后必 fallthrough 推进，绝不卡死。
+    // 🔴 2 → **5**（用户 2026-09-30 口径）。理由：只给 2 次就必须把单步幅度开得很大才能
+    //   滚到内容，而幅度一大就容易**一步越过题目**（滚过头 → 题目跑到视口上方、不再被判为「视口内」→ 漏答）。
+    //   多给几次、每次幅度适中，比"少次数 + 大步伐"更稳。结构性问题（no-target/wheel-ineffective 等）
+    //   仍会立刻用尽次数（见 DoRoundAsync），不会白耗轮次。
     private int _revealTries;
     private bool _revealWarned;
     private int _lastSwiperIndex = -999;
-    private const int RevealMaxTries = 2;
+    private const int RevealMaxTries = 5;
+    // 偶发 CDP 故障（丢 ack / 连接失效）后置位 —— 下一轮强制重挂页面目标再重试。
+    // 依据：2026-09-30 实测第 84 轮 Input.dispatchMouseEvent 4s 超时（同一时刻 Runtime.evaluate 仍 1ms 返回），
+    // 属偶发丢 ack；旧代码把它当"结构性滚不动"直接放行 → 该题永久漏答。
+    private bool _forceReattach;
 
     // 「无进展」守卫 —— swiper 索引在 flipbook 上恒为 -1，翻页检测不能只靠它。
     // PageSig = 活动页文本指纹（页内一致的稳定标识），它变化即视为真的翻页了 → 复位守卫。
@@ -56,6 +101,12 @@ public sealed class DomEngine
     private string _lastPageSig = "";
     private int _stallRounds;
     private const int StallRoundsBeforeForce = 5;
+
+    // 🔴 本页「有未答题但连续多轮一个都没命中」—— 到点就放行推进。
+    //   原实现只 `NotFound++` 然后无限等：匹配不上 = 既不答也不翻页（用户反馈「多几次之后就不翻页」）。
+    //   这是**进度兜底**，不是答题判据（答不答仍由客户端标记决定）；日志会明确写「可能未答」。
+    private int _unmatchedRounds;
+    private const int UnmatchedAdvanceAfter = 6;
 
     // ---- 帧上下文：题目可能在跨域 iframe / shadow DOM 里，仅探主文档会漏 ----
     // 每轮对页面全部 frame（Page.getFrameTree，跨域含内）建隔离世界后逐帧探测；
@@ -190,6 +241,16 @@ public sealed class DomEngine
         Log?.Invoke(line);
     }
 
+    /// <summary>目标页 URL 是否像「课程包做题页」（flipbook / exam 页），用于回退页优选。
+    /// 客户端壳页是 <c>local://res/index.html</c>，命中不了任何一项 → rank 最低。</summary>
+    private static bool IsFlipbookUrl(string url)
+    {
+        if (string.IsNullOrEmpty(url)) return false;
+        return url.IndexOf("/flipbooks/", StringComparison.OrdinalIgnoreCase) >= 0
+            || url.IndexOf("exam", StringComparison.OrdinalIgnoreCase) >= 0
+            || url.IndexOf("book", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
     /// <summary>启动。port 为客户端调试端口（9222）；minConf/intervalMs 语义与 OCR 引擎一致。</summary>
     public void Start(int port, ConfLevel minConf, int intervalMs)
     {
@@ -199,8 +260,9 @@ public sealed class DomEngine
         Round = 0; Clicked = 0; NotFound = 0; UnchangedRounds = 0; PagesTurned = 0;
         _settleSig = null; _settleStable = 0;
         _revealTries = 0; _revealWarned = false; _lastSwiperIndex = -999;
-        _lastPageSig = ""; _stallRounds = 0;
-        _clickAttempts.Clear();
+        _lastPageSig = ""; _stallRounds = 0; _unmatchedRounds = 0;
+        _submitTries = 0; _lastContentUrl = "";
+        _clientBlockedAdvance = 0;
         _cdp?.Dispose(); _cdp = null; _targetLabel = null;
         StartedAt = DateTime.Now;
         Emit($"DOM 引擎启动（CDP 端口 {port}，间隔 {intervalMs}ms，最低置信度={minConf.Name()}）");
@@ -269,7 +331,8 @@ public sealed class DomEngine
     private async Task<RoundOutcome> DoRoundAsync(int port, ConfLevel minConf, CancellationToken token)
     {
         // 连续 3 轮无题则强制重挑目标页（PK 等活动会开新 target，已附页面探不到）
-        if (!await EnsureAttachedAsync(port, force: _emptyRounds >= 3)) return RoundOutcome.NoTarget;
+        if (!await EnsureAttachedAsync(port, force: _emptyRounds >= 3 || _forceReattach)) return RoundOutcome.NoTarget;
+        _forceReattach = false;   // 一次性消费（本轮已强制重挂过）
         var cdp = _cdp!;
 
         // 1) 全帧快照（题干/选项/选中态/填空/全文；跨域 iframe、shadow DOM 一并覆盖）
@@ -280,8 +343,22 @@ public sealed class DomEngine
         string allText = string.Join("\n", probes.Select(p => p.S.FullText));
         if (IsEndPage(allText, out var endSig))
         {
-            Emit($"检测到成绩/得分页（签名“{Trunc(endSig, 24)}”）—— 自动回答完成 ✅");
-            return RoundOutcome.End;
+            // 完成判定加一道**铁证** —— 页面上还有可作答题时，绝不停。
+            //   词表里含「得分 / 正确率 / 查看回顾 …」，而 U3CompoLib 有**每题**的 .u3-qst-score
+            //   （实证：toggleScore()/show() 会在作答后显示，模板就是「得分」+数字）
+            //   → 只靠文本签名会在**答完第一题**就误判「完成」，把后面所有题丢掉。
+            //   真正的结束页：题容器被客户端冻结（u3-disable）→ 我们的快照里 0 道可作答题。
+            int answerable = probes.Sum(p => p.S?.Questions?.Count ?? 0);
+            if (answerable > 0)
+            {
+                if (Round % 10 == 1)
+                    Emit($"第 {Round} 轮: 命中结束页签名「{Trunc(endSig, 20)}」，但仍有 {answerable} 道可作答题 → 不判完成（防提前收工）");
+            }
+            else
+            {
+                Emit($"检测到成绩/得分页（签名“{Trunc(endSig, 24)}”）且已无可作答题 —— 自动回答完成 ✅");
+                return RoundOutcome.End;
+            }
         }
 
         // 3) 工作帧：题目内容最多的帧；其快照作为本轮快照
@@ -298,7 +375,11 @@ public sealed class DomEngine
             _lastSwiperIndex = snap.SwiperIndex;
             _lastPageSig = snap.PageSig;
             _revealTries = 0; _revealWarned = false;
-            _stallRounds = 0;
+            _stallRounds = 0; _submitTries = 0; _unmatchedRounds = 0;
+            // 翻页重置「轮转游标」（原先这里还清 _clickAttempts，已随计数机制一并删除）。
+            //   正是「只有在另一页/重启后才恢复作答」的直接成因（2026-10-02 事故）。
+            _ansCursor = "";
+            _clientBlockedAdvance = 0;
         }
 
         // 4) DOM 预览（前端「最近识别到的屏幕文字」卡片；标注来源帧）
@@ -307,6 +388,21 @@ public sealed class DomEngine
         Preview?.Invoke(snap.PreviewLines(), $"CDP: {Trunc(_targetLabel ?? "", 30)}{(workTag.Length > 0 ? " · " + workTag : "")}");
 
         Round++;
+
+        // 5a) 把「静默 0 题」变成可诊断 —— 题容器存在但被客户端冻结（u3-disable）。
+        //     典型场景：听力每段材料播放前客户端冻结全部题（exam-zdcs.js 实证）。
+        if (snap.Questions.Count == 0 && snap.FrozenQst > 0 && Round % 10 == 1)
+            Emit($"第 {Round} 轮: 检测到 {snap.FrozenQst} 个题容器，但客户端尚未允许作答（u3-disable）→ 等待放行，不抢答"
+                 + (snap.CliOk ? $"｜客户端状态[练习={snap.CliIsPractise}, 提交页={snap.CliSubmitPage}, 学生={snap.CliIsStudent}, 放音={snap.CliPlaying}, 步骤={snap.CliPageLabel}]" : ""));
+
+        // 5b) 开考倒计时 / 考试已结束 —— 不抢答也不急着翻页，只等。
+        //     （exam-zdcs.js 实证：beginTime-Q>0 显示倒计时；Q>=endTime 置 E=已结束；比的是服务器时间）
+        if (IsWaitState(snap.FullText, out var waitSig))
+        {
+            if (Round % 10 == 1) Emit($"第 {Round} 轮: 命中等待态「{Trunc(waitSig, 20)}」→ 不作答、不推进，等客户端放行");
+            return RoundOutcome.Ok;
+        }
+
 
         // 5) 全帧无题：输出结构诊断（帮助定位页面形态），等待用户进入做题页
         if (FrameScore(snap) == 0)
@@ -337,31 +433,84 @@ public sealed class DomEngine
             return RoundOutcome.Ok;
         }
 
+        // 6.6) ⚠️ **「正在放音 → 暂不作答」门控已撤销**（引入，同日真机证伪）。
+        //   真机反馈（2026-10-02 11:48，听力第一节）：**很多题在放音期间就允许作答**。
+        //   原门控让引擎在放音期连续空转（实测 11:48:17–11:48:57 连报 9+ 轮「暂不作答」，约 45 秒），
+        //   把当时已可作答的 Q1–Q5 全部耽误。
+        //   结论：**放音 ≠ 不可作答**；"不能选"的唯一权威信号是题目容器上的 u3-disable（已被 frozen 门控覆盖）。
+        //   仍保留 snap.CliPlaying 供诊断日志打印，但**不再据此阻断作答**。
+
         // 7) 选择题：逐题匹配答案 → 批量点击未选中的命中项
         var clickItems = new List<ClickItem>();
         foreach (var q in snap.Questions)
         {
+            // 🔴 （用户口径·第 5 次重申）：本循环**不再有任何"我点了几次"的自记自账判据**。
+            //   「答不答 / 答没答上」全部由**客户端自己的标记**决定，每轮重新读一次：
+            //     能不能答  → u3-disable（JsFrozenBody，覆盖 .u3compo-qst/.u3-drag-blank/.u3-qst-ans；
+            //                  不能答的题在 DecideChoice 之前就被 JsFrozenBody 过滤掉，进不到这里）
+            //     答没答    → u3-selected / is-checked（ko.Checked，已选中就不点）
+            //     答对没对  → u3-right / u3-wrong（客户端 validateAnswer() 打的批改标记；
+            //                  客户端已定结果的题绝不再点）
+            //   ⚠️ 不要在这里加回 MaxAttempts / 重试计数 / 时间窗 —— 那正是被要求删掉的东西。
             foreach (var (text, optId, via) in DecideChoice(q, minConf))
             {
-                clickItems.Add(new ClickItem { Qid = q.Qid, OptId = optId, Text = text });
+                clickItems.Add(new ClickItem { Qid = q.Qid, OptId = optId, Text = text, Key = q.Key });
                 Emit($"第 {Round} 轮: 匹配到选项 “{Trunc(text, 40)}”（{via}，题 {Trunc(q.Num > 0 ? "#" + q.Num : q.Stem, 24)}）");
             }
         }
-        // 可选（低风险）节奏门控：一轮至多作答 2 题，更像人工、避免机器级批量抢答；不拖慢单题页
-        const int MaxAnsPerRound = 2;
+        // 节奏门控（用户口径）：一轮至多作答 **5 题**（原 2 题），每题仍走 220–700ms 随机停顿。
+        //   🔴 并按「轮转游标」推进，而不是每轮都取**最前** N 题：
+        //   原实现 `GroupBy(Qid).Take(N)` 只拿最前面 N 题 —— 若前几题点下去客户端**不记账**，
+        //   引擎就会永远重复点它们、后面的题永远轮不到（真机反馈：一段音频对应好几题时"只答 2 道"）。
+        const int MaxAnsPerRound = 5;
         if (clickItems.Count > MaxAnsPerRound)
         {
-            var capped = clickItems.GroupBy(x => x.Qid).Take(MaxAnsPerRound).SelectMany(g => g).ToList();
-            Emit($"第 {Round} 轮: 本轮命中 {clickItems.Count} 项，按节奏先作答 {capped.Count} 项（余下轮次继续）");
-            clickItems = capped;
+            var groups = clickItems.GroupBy(x => x.Qid).ToList();
+            int start = 0;
+            if (_ansCursor.Length > 0)
+            {
+                int i = groups.FindIndex(g => g.Key == _ansCursor);
+                if (i >= 0) start = (i + 1) % groups.Count;   // 从上一轮停下的下一题接着来（环形）
+            }
+            int take = Math.Min(MaxAnsPerRound, groups.Count);
+            var picked = new List<ClickItem>();
+            for (int k = 0; k < take; k++) picked.AddRange(groups[(start + k) % groups.Count]);
+            _ansCursor = groups[(start + take - 1) % groups.Count].Key;
+            Emit($"第 {Round} 轮: 本轮命中 {clickItems.Count} 项，按节奏先作答 {picked.Count} 项（余下轮次继续）");
+            clickItems = picked;
         }
         if (clickItems.Count > 0)
         {
-            int clicked = await ClickOptionsAsync(clickItems);
+            _unmatchedRounds = 0;   // 本轮确实命中了题 → 未命中计数清零
+            var (clicked, verified) = await ClickOptionsAsync(clickItems);
             Clicked += clicked;
             Emit((clicked > 0
                 ? $"已点击 {clicked} 个选项（累计 {Clicked}）"
                 : "点击未投递成功（页面可能正在切换），下一轮重试"));
+            // （用户口径「不能答就别试，试了就要快点」）：**删除 的「暂缓 30 轮」机制**。
+            //   旧机制错在**用轮数去猜**客户端何时放行 —— 但「能否作答」是可直接读到的确定信号：
+            //   点击前 `cand = visBoxA(el) && !frozenC(el)` 已用容器 `u3-disable`（JsFrozenBody，三类宿主）
+            //   拦掉所有**被冻结**的题，它们根本不会进 clickItems。
+            //   ⇒ 走到这里的 `verified == 0` 只可能是**点击本身没投递成功**（页面切换中/动画中/元素被重建），
+            //     不是「客户端要等很多轮才允许」→ 正确处置是**下一轮立即重试**，而不是干等 30 轮。
+            // 🔴 （用户口径·第 5 次重申）：**彻底不记我的点击账**。
+            //   还留着「点不中就给该题自增重试计数、点满 8 次放弃」——那仍然是拿
+            //   「我点了几次」当「答不答」的依据，正是用户指出的「不看客户端能不能答、
+            //   也不看答没答上、硬靠点击」。现在整套 _clickAttempts/MaxAttempts 已删除。
+            //   是否继续点，只由**每轮重新读到的客户端标记**决定：
+            //     · u3-disable      → 不能答（点击脚本 cand 就拦掉，不会进 clickItems）
+            //     · u3-selected     → 已答
+            //     · u3-right/u3-wrong → 客户端已批改、已定结果
+            //   点击没生效时如实说没生效，下一轮照常重读标记再决定，不靠计数。
+            if (clicked > 0 && verified == 0)
+            {
+                Emit($"第 {Round} 轮: 已投递 {clicked} 项，但客户端未选中（页面切换中或未放行）→ 下一轮重新读客户端标记再决定"
+                     + (snap.CliOk ? $"｜客户端状态[练习={snap.CliIsPractise}, 提交页={snap.CliSubmitPage}, 学生={snap.CliIsStudent}, 放音={snap.CliPlaying}, 步骤={snap.CliPageLabel}]" : ""));
+            }
+            else if (clicked > 0 && verified < clicked && Round % 10 == 1)
+            {
+                Emit($"第 {Round} 轮: {clicked} 项点击中 {clicked - verified} 项未确认选中（其余已生效）");
+            }
             return RoundOutcome.Ok;
         }
 
@@ -389,38 +538,100 @@ public sealed class DomEngine
         // 现改为：重试用尽即「放行」推进（below 只统计本页，不再被他人页面的常驻题污染）。
         if (snap.OffscreenBelow > 0)
         {
+            string revealWhy = "";
+            bool transientPending = false;   // 本轮是**偶发**故障且还有重试机会 → 不是最终判定，不占"已告警"名额
             if (_revealTries < RevealMaxTries)
             {
                 _revealTries++;
-                bool scrolled = await RevealBelowAsync();
-                Emit($"第 {Round} 轮: 本页视口下方尚有未答题目（{snap.OffscreenBelow} 道），尝试滚动呈现（第 {_revealTries}/{RevealMaxTries} 次，scrolled={scrolled}）");
+                var (scrolled, reason) = await RevealBelowAsync();
+                revealWhy = reason;
+                Emit($"第 {Round} 轮: 本页视口下方尚有未答题目（{snap.OffscreenBelow} 道），尝试滚动呈现（第 {_revealTries}/{RevealMaxTries} 次，scrolled={scrolled}，reason={reason}）");
                 if (scrolled) return RoundOutcome.Ok;   // 滚动成功 → 下一轮重新探测（题目进入视口即可作答）
-                // 滚动无效（无可滚动容器 / 已是底部）→ 直接放行推进，不浪费剩余重试
+                // **结构性**原因（无可滚目标 / 滚轮无效 / 无坐标 …）再重试只会白耗轮次
+                //   （每轮都会重新快照、向页面多打一次滚轮）→ 直接判定，不再空耗剩余重试。
+                // **偶发**原因（probe-error / verify-error / wheel-error —— 如丢 ack 的 4s 超时）
+                //   必须留给后续轮次再试，否则一题被永久漏答；同时置位「强制重挂目标」，排除"连接还在但已失效"。
+                bool structural = reason is "no-target" or "no-viewport" or "no-coord" or "wheel-ineffective";
+                bool transient = reason.StartsWith("wheel-error:", StringComparison.Ordinal)
+                              || reason.StartsWith("probe-error:", StringComparison.Ordinal)
+                              || reason == "verify-error";
+                if (structural) _revealTries = RevealMaxTries;
+                if (transient) _forceReattach = true;
+                transientPending = transient && _revealTries < RevealMaxTries;
             }
-            if (!_revealWarned)
+            if (!_revealWarned && !transientPending)
             {
                 _revealWarned = true;
-                Emit($"第 {Round} 轮判定：本页视口下方仍有未答题目（{snap.OffscreenBelow} 道）且滚动无效 —— 放行推进以免卡死（该部分可能漏答）");
+                Emit($"第 {Round} 轮判定：本页视口下方仍有未答题目（{snap.OffscreenBelow} 道）且滚动不可行"
+                     + (revealWhy.Length > 0 ? $"（{revealWhy}）" : "") + " —— 放行推进以免卡死（该部分可能漏答）");
             }
             // fallthrough：不 return，继续走推进逻辑
         }
 
         // 9) 推进：本页无可答内容 → 翻页 / 提交
-        bool hasUnanswered = snap.Questions.Any(q => q.Opts.Any(o => !o.Checked))
+        // 选择题作答判定改为「单选语义」—— **任一选项已选中即视为本题已答**。
+        //   原判据 `Opts.Any(o => !o.Checked)`（"还有没选的项"）对单/多选题**永远为真**：
+        //   点对一项后其余项必然仍是未选 → 本题被永远当成"未答"。
+        //   实证（2026-09-30 session.log）：22:08:33 与 22:09:03 两次把**已作答**的同一道题
+        //   当成「本页视口下方尚有未答题目（1 道）」反复滚动；22:09:38 起更是连续 80 秒
+        //   「未找到满足置信度（≥中）的可作答项」空转（既不推进也不判完成）。
+        //   多选题由 ⓪ 答案键把全部正确项点齐（多字母键逐项点），故"任一已选=已答"不会漏答多选。
+        bool hasUnanswered = snap.Questions.Any(q => q.Opts.Count > 0 && !q.Opts.Any(o => o.Checked))
                           || snap.Questions.Any(q => q.Inputs.Any(i => i.Length == 0));
         // 若「无未答内容」但页面连续多轮毫无变化（既没点到按钮、也没翻页），
         // 说明推进链路失效（按钮不可见 / 索引不变 / 页面卡住）→ 强制走一次 TryAdvance 并告警，
         // 避免「静默空转」把用户的时间耗掉。
-        if (!hasUnanswered || _stallRounds >= StallRoundsBeforeForce)
+        if (!hasUnanswered || _stallRounds >= StallRoundsBeforeForce || _unmatchedRounds >= UnmatchedAdvanceAfter || snap.CliConfirmFound)
         {
+            // 🔴 **推进只按客户端自己的条件**（照抄客户端源码，不再用"点失败就退避"的糊法）。
+            //   exam-zdcs.js `Xt()` 分页按钮绑定实证：
+            //     nt.click(() => { if(M) slideNext(); else if(isPractise){…真翻…}
+            //                      else { …slideNext(); showtoast("还没有播放这里的音频，暂时不能作答哟~") } })
+            //   → 正式模式（¬isPractise）且非提交型页（¬M）时，点"下一页"**流程不推进**（de() 不跑），
+            //     只是 swiper 滑一下 + 弹"暂时不能作答" → 引擎每轮点它 = 页面一直往后滑（用户侧"一直下一页"）。
+            //   判据：**可点"下一页" ⟺ M(提交型页) || isPractise(练习模式)**；否则不点下一页，等客户端自行推进
+            //   （音频停止 / 倒计时结束，客户端自己会调 ve() 前进）。客户端条件读不到 = 未知 → 维持旧行为。
+            //   ⚠️ 只在**页面确实存在** `.u3-pagination-button-next` 时按此判据拦 —— 证据只覆盖这种页面
+            //   （exam-zdcs；exam-pc/examB-pc 没有这个按钮、推进机制未验证）→ 没有该按钮就维持旧行为。
+            bool allowNext = !snap.CliOk || !snap.CliHasNextBtn || snap.CliIsPractise || snap.CliSubmitPage;
+            // 提交：只在客户端**确实有**提交按钮时才点（别去猜别的按钮）；
+            //   仍带 SubmitTriesCap 节流（实证空转期曾连点 20+ 次「提交」）。
+            bool allowSubmit = _submitTries < SubmitTriesCap && (!snap.CliOk || snap.CliHasSubmit);
+
+            if (!allowNext && !allowSubmit && !snap.CliConfirmFound)
+            {
+                _clientBlockedAdvance++;
+                if (_clientBlockedAdvance <= 3 || Round % 10 == 1)
+                    Emit($"第 {Round} 轮: 客户端条件不允许推进（练习={snap.CliIsPractise}, 提交页={snap.CliSubmitPage}, 学生={snap.CliIsStudent}"
+                         + $", 下一页={FmtDis(snap.CliHasNextBtn, snap.CliNextDisabled)}, 提交={FmtDis(snap.CliHasSubmit, snap.CliSubmitDisabled)}, 步骤={snap.CliPageLabel}"
+                         + (snap.CliToast.Length > 0 ? $", 提示=「{Trunc(snap.CliToast, 22)}」" : "")
+                         + "）→ 不点下一页，等客户端自行推进");
+                return RoundOutcome.Ok;
+            }
+            _clientBlockedAdvance = 0;
+
             bool forced = _stallRounds >= StallRoundsBeforeForce;
             if (forced && hasUnanswered)
                 Emit($"第 {Round} 轮: 页面连续 {_stallRounds} 轮无进展且仍有未答题 —— 强制尝试翻页/提交以脱困");
-            bool advanced = await TryAdvanceAsync(cdp, snap);
-            if (advanced) { PagesTurned++; _stallRounds = 0; }
+            // 🔴 有未答题但连续多轮一个都没命中 → 放行推进（否则永远停在「未找到满足置信度」）。
+            if (hasUnanswered && _unmatchedRounds >= UnmatchedAdvanceAfter)
+                Emit($"第 {Round} 轮: 本页连续 {_unmatchedRounds} 轮有未答题但未命中题库（题库 {BankService.Count} 题）"
+                     + " → 放行推进，避免卡死（该部分题目可能未答）");
+            bool allowLineSubmit = _submitTries < SubmitTriesCap;   // 「提交本题」也走同一个尝试上限
+            var (advanced, acted) = await TryAdvanceAsync(cdp, snap, allowNext, allowSubmit, allowLineSubmit);
+            if (advanced)
+            {
+                PagesTurned++; _stallRounds = 0; _submitTries = 0; _unmatchedRounds = 0;
+            }
             else
             {
                 _stallRounds++;
+                if (acted == "submit" || acted == "line-submit" || acted == "submit-confirm")
+                {
+                    _submitTries++;
+                    if (_submitTries == SubmitTriesCap)
+                        Emit($"第 {Round} 轮: 已连续 {SubmitTriesCap} 次点击「提交」页面无变化 → 停止再点提交（等页面自行跳转）");
+                }
                 // 前 3 次与之后每 10 轮提示一次，避免刷屏又不至于「完全没消息」
                 if (_stallRounds <= 3 || Round % 10 == 1)
                     Emit($"第 {Round} 轮: 本页无未答内容，也未见可用的“下一页/提交”按钮 —— 等待页面变化（第 {_stallRounds} 轮；听力/跟读题型会自动播放跳转）");
@@ -429,9 +640,13 @@ public sealed class DomEngine
         }
 
         // 10) 有未答内容但未命中 —— 计数并等待
+        //   这里不能无限等。连续 UnmatchedAdvanceAfter 轮一个都没命中 → 下一轮放行推进
+        //   （条件在 9) 的推进分支里），否则页面会永远卡在「未找到满足置信度」既不答也不翻。
         NotFound++;
+        _unmatchedRounds++;
         if (Round % 5 == 1)
-            Emit($"第 {Round} 轮: 未找到满足置信度（≥{minConf.Name()}）的可作答项（题库 {BankService.Count} 题）");
+            Emit($"第 {Round} 轮: 未找到满足置信度（≥{minConf.Name()}）的可作答项（题库 {BankService.Count} 题）"
+                 + (_unmatchedRounds > 0 ? $"；本页已连续 {_unmatchedRounds} 轮未命中，达 {UnmatchedAdvanceAfter} 轮将放行推进" : ""));
         return RoundOutcome.Ok;
     }
 
@@ -657,6 +872,7 @@ public sealed class DomEngine
         // 逐目标「全帧」探测：任一帧含题目内容即附加（题目常在跨域 iframe，仅探主文档会漏）
         CdpClient? fallback = null;
         string fallbackLabel = "";
+        int fallbackRank = -1;   // 回退页优先级（越大越好）
         foreach (var p in pages)
         {
             var c = new CdpClient();
@@ -670,10 +886,20 @@ public sealed class DomEngine
                 {
                     _cdp = c;
                     _targetLabel = label;
+                    _lastContentUrl = p.Url;   // 记住"真正有题"的页，回退时优先它
                     Emit($"已附加页面目标: “{Trunc(label, 50)}”（帧 {probes.Count} 个，含题目内容）");
                     return true;
                 }
-                if (fallback == null) { fallback = c; fallbackLabel = label; }
+                // 无页面含题时**别随手挂"第一个"**——客户端壳页（local://res/index.html）会让引擎
+                //   空转几十轮（2026-10-02 事故 10:29:47–10:33:18）。优先级：上次的做题页 > flipbook 页 > 其余。
+                int rank = 0;
+                if (_lastContentUrl.Length > 0 && p.Url == _lastContentUrl) rank = 3;
+                else if (IsFlipbookUrl(p.Url)) rank = 2;
+                if (rank > fallbackRank)
+                {
+                    fallback?.Dispose();
+                    fallback = c; fallbackLabel = label; fallbackRank = rank;
+                }
                 else c.Dispose();
             }
             catch { c.Dispose(); }
@@ -693,7 +919,15 @@ public sealed class DomEngine
 
     // ---------------- 页面快照 ----------------
 
-    private sealed class DomOption { public string Clean = ""; public bool Checked; public string OptId = ""; }
+    private sealed class DomOption
+    {
+        public string Clean = "";
+        public bool Checked;
+        public string OptId = "";
+        // 客户端批改标记（U3CompoLib validateAnswer() 打的 u3-right / u3-wrong）
+        public bool MarkedRight;
+        public bool MarkedWrong;
+    }
     private sealed class DomQuestion
     {
         public int Num;
@@ -703,11 +937,16 @@ public sealed class DomEngine
         // 课程包答案直读（.u3-qst-answer-cont 藏在 DOM，A-F 单字母）+ 题容器 question_id
         public string AnsKey = "";
         public string Qid = "";
+        // 客户端是否已**判错**本题（存在带 u3-wrong 的选项）。
+        //   客户端批改过的题 = 它已经收下了答案并判定结果 ⇒ 不该再点（点了只会改已提交的作答）。
+        public bool JudgedWrong => Opts.Any(o => o.MarkedWrong);
         public string Key => (Num > 0 ? "#" + Num : "") + Matcher_Priv_Norm(Stem);
     }
     private sealed class DomSnapshot
     {
         public List<DomQuestion> Questions = new();
+        // 活动页内被客户端冻结（u3-disable）的题容器数（用于诊断「0 题」的成因）
+        public int FrozenQst;
         public bool HasSwiper;
         public int SwiperIndex = -1;
         // v1.5.x 长页防漏答：活动作用域内「视口下方（top >= vh - M）且含未选中选项」的题数（快照暴露，缺省 0）
@@ -718,6 +957,26 @@ public sealed class DomEngine
         // swiper 索引恒为 -1 时用它判定「是否真的翻页了」→ 复位滚动重试与无进展守卫。
         public string PageSig = "";
         public string FullText = "";
+        // （用户建议）：客户端自身状态 —— 实证 exam-zdcs.js：l=window, u=l.pageConfig；
+        //   冻结前置条件 = o(学生) ∧ ¬M(pageData.submit) ∧ ¬isPractise。用作「是否作答时机」的依据之一。
+        public bool CliOk;               // 探针是否成功读到客户端状态
+        public bool CliIsPractise;       // window.pageConfig.isPractise（练习模式 → 不冻结）
+        public bool CliSubmitPage;       // window.pageData.submit（=客户端 M：提交型页 → 不冻结）
+        public bool CliIsStudent;        // u3Client.getClientInfo(true).isStudent（=客户端 o）
+        public bool CliFreezeMode;       // o ∧ ¬M ∧ ¬isPractise：该页**会**冻结题目
+        public bool CliHasNextBtn;       // 页面存在 .u3-pagination-button-next
+        public bool CliNextDisabled;     // 该按钮被冻结（u3-disable）→ 客户端不放行翻页
+        public bool CliHasSubmit;        // 页面存在 .submit-btn
+        public bool CliSubmitDisabled;   // .submit-btn 被冻结（u3-disable）
+        public bool CliSubmitVisible;    // .submit-btn 可见
+        // 页面正显示「确认提交」二次确认（有未答题时点提交会弹）→ 必须优先确认，
+        //   否则 hasUnanswered 会把推进分支挡住，弹窗永远没人点。
+        public bool CliConfirmFound;
+        public string CliToast = "";     // 正在显示的客户端提示条文本（如「还没有播放这里的音频，暂时不能作答哟~」）
+        public bool CliPlaying;          // .examBar .play-img.playing（正在放音 → 题目冻结）
+        // `.u3-cur-number` / `.u3-total-number` —— 客户端**步骤/页**进度（total = pageConfig.slides.length）。
+        // ⚠️ **不是题数**（真机反馈 2026-10-02）：别拿它当"还剩几题"或题量依据。
+        public string CliPageLabel = "";
         // 单词PK：选择 PK（题面 .u3-pk-core__cn / 选项 .u3-pk-core__text）与拼写 PK（.u3-spell*）
         public string PkCn = "";
         public List<string> PkOpts = new();
@@ -771,11 +1030,33 @@ public sealed class DomEngine
   // 仅凭视口相交不足以排除，必须显式判宿主 slide 是否为 active。非 swiper 页面恒为 true。
   const inActiveSlide = el => { try { if (!el || !el.closest) return true; const s = el.closest('.swiper-slide'); return s ? s.classList.contains('swiper-slide-active') : true; } catch (e) { return true; } };
   const visA = el => vis(el) && inActiveSlide(el);
+  // **不依赖视口**的候选过滤（只要有布局盒 + 在当前活动页即可）。
+  //   依据：选项点击走 JS el.click()（与坐标无关），只有滚轮需要视口内坐标 —— 所以「题在视口外」
+  //   不该妨碍读数/点选。一页内的题因此可以**一轮轮直接答完**，不必先滚动把题「滚进来」（用户口径）。
+  //   ⚠️ 必须带 inActiveSlide：flipbook 各 slide 的常驻题 top 相同、只靠 left 错开，
+  //      不加这层会把**别人页**的题读进来并作答（翻车原因）。
+  const visBox = el => { try { const r = el.getBoundingClientRect(); const st = getComputedStyle(el); return r.width > 1 && r.height > 1 && st.display !== 'none' && st.visibility !== 'hidden'; } catch (e) { return false; } };
+  const visBoxA = el => visBox(el) && inActiveSlide(el);
+  // 🔴 客户端的「允许作答」编码点（v1/js/exam-zdcs.js 实证）：
+  //   考试模式下音频未播完 → 给题目容器加 u3-disable（U3CompoLib 实证三类宿主：
+  //   .u3compo-qst / .u3-drag-blank / .u3-qst-ans），翻页按钮同样被冻结；
+  //   CSS 里 .u3-disable{pointer-events:none}。冻结期去点：JS click 会绕过 pointer-events
+  //   把 u3-selected 加上，但客户端不记答案 → 我们这边重试烧光、冻结解除后也永不作答。
+  //   所以：带 u3-disable 的题**一律不作为候选**（不答、不计未答、不触发滚动）。
+  // 冻结判定（= 能否作答的编码点）**与其它脚本共用同一份实现**（C# JsFrozenBody），
+  //   不再各写一份 closest(三类) —— 那正是「改一处漏两处」的根源。
+  const frozen = el => { " + JsFrozenBody + @" };
+  const cand = el => visBoxA(el) && !frozen(el);
   const normTxt = s => (s || '').replace(/\s+/g, ' ').trim();
-  const clean = el => { const c = el.cloneNode(true); c.querySelectorAll('.u3-audioPlayer, [slot*=audio]').forEach(e => e.remove()); return normTxt(c.textContent); };
+  // 额外剔除「控件条 / 录音条」——实测 .u3-qst-controls-text（听录音/看原文/同类题）是**隐藏**
+  //   UI 提示，却会被 textContent 原样读进来，把题干/选项文本顶替成提示词。同根因两处（题干、选项）一起改。
+  const clean = el => { const c = el.cloneNode(true); c.querySelectorAll('.u3-audioPlayer, [slot*=audio], [class*=qst-controls], [class*=play-record]').forEach(e => e.remove()); return normTxt(c.textContent); };
   const isChecked = el => el.classList.contains('is-checked') || !!(el.closest('[class*=option]') && el.closest('[class*=option]').classList.contains('is-checked'));
   const stripLetter = t => { const m = t.match(/^([A-Fa-f])[.、)\s]+/); return m ? t.substring(m[0].length).trim() : t; };
-  // u3-qst-opt（课程包诊断测试组件）选中态 —— radio 或其内层 div 被加了样式类
+  // 可见文本（innerText 会跳过 display:none 的内容；取不到再退回 textContent）。
+  //   通用兜底原先用 clone + textContent —— 无视可见性，正是「题干被隐藏提示词顶替」的根因。
+  const visTxt = el => { try { const t = (el && el.innerText != null) ? el.innerText : (el ? el.textContent : ''); return normTxt(t); } catch (e) { return normTxt(el ? el.textContent : ''); } };
+  const isCtl = el => { try { return !!(el && el.closest && el.closest('[class*=qst-controls], [class*=play-record], [class*=audio]')); } catch (e) { return false; } };
   const isCheckedQst = el => { try { return el.classList.contains('u3-selected'); } catch (e) {} return false; };
 
   // 候选根：主文档 + 同源 iframe 文档 + 全部 open shadowRoot（含嵌套）
@@ -787,23 +1068,23 @@ public sealed class DomEngine
 
   // 选活动范围：优先顶层 swiper 活动页；顶层没有题目内容时依次尝试同源 iframe、shadow 根
   let scope = document.querySelector('.swiper-slide-active') || document.body;
-  let optEls = Array.from(scope.querySelectorAll(OPT_SEL)).filter(vis);
-  let inputEls = Array.from(scope.querySelectorAll(INPUT_SEL)).filter(vis);
+  let optEls = Array.from(scope.querySelectorAll(OPT_SEL)).filter(cand);
+  let inputEls = Array.from(scope.querySelectorAll(INPUT_SEL)).filter(cand);
   if (optEls.length === 0 && inputEls.length === 0) {
     for (const d of rootDocs) {
       if (d === document) continue;
       const s2 = (d.querySelector ? d.querySelector('.swiper-slide-active') : null) || d.body || d;
-      const o2 = Array.from(s2.querySelectorAll(OPT_SEL)).filter(vis);
+      const o2 = Array.from(s2.querySelectorAll(OPT_SEL)).filter(cand);
       if (o2.length >= 2) { scope = s2; optEls = o2; break; }
-      const i2 = Array.from(s2.querySelectorAll(INPUT_SEL)).filter(vis);
+      const i2 = Array.from(s2.querySelectorAll(INPUT_SEL)).filter(cand);
       if (i2.length > 0) { scope = s2; inputEls = i2; break; }
     }
   }
   if (optEls.length === 0 && inputEls.length === 0) {
     for (const sh of shadows) {
-      const o2 = Array.from(sh.querySelectorAll(OPT_SEL)).filter(vis);
+      const o2 = Array.from(sh.querySelectorAll(OPT_SEL)).filter(cand);
       if (o2.length >= 2) { scope = sh; optEls = o2; break; }
-      const i2 = Array.from(sh.querySelectorAll(INPUT_SEL)).filter(vis);
+      const i2 = Array.from(sh.querySelectorAll(INPUT_SEL)).filter(cand);
       if (i2.length > 0) { scope = sh; inputEls = i2; break; }
     }
   }
@@ -816,7 +1097,10 @@ public sealed class DomEngine
   //   belowSelf  = 本页(scope)内、视口下方未答 → 才需要滚动呈现
   //   belowOther = 其他 slide / 其他作用域内的未答题 → 属他页，只作诊断，不得阻断推进
   let below = 0, belowOther = 0;
-  const isUnansQ = qc => { const o = qc.querySelectorAll('.u3-qst-opt'); for (const x of o) { if (!x.classList.contains('u3-selected') && !x.classList.contains('is-checked')) return true; } return false; };
+  // 单选语义 —— **任一选项已选中即视为本题已答**。
+  //   原判据「存在未选中项」对单选永远为真（点对一项后其余项必然未选）→ 已作答的题被反复
+  //   算成「下方未答」→ 反复触发滚动呈现（实证 session.log 22:08:33 / 22:09:03 两次「1 道」滚动）。
+  const isUnansQ = qc => { const o = [...qc.querySelectorAll('.u3-qst-opt')]; if (!o.length) return false; return !qc.classList.contains('u3-disable') && !o.some(x => x.classList.contains('u3-selected') || x.classList.contains('is-checked')); };
   try {
     const vhB = window.innerHeight || document.documentElement.clientHeight || 0;
     if (vhB > 0) {
@@ -845,15 +1129,15 @@ public sealed class DomEngine
     if (seen.has(i)) return;
     let container = scope, p = el.parentElement;
     while (p && p !== scope && !isTop(p)) {
-      const n = Array.from(p.querySelectorAll(OPT_SEL)).filter(vis).length;
+      const n = Array.from(p.querySelectorAll(OPT_SEL)).filter(cand).length;
       if (n >= 2) { container = p; break; }
       p = p.parentElement;
     }
     let fc = container;
-    const total = Array.from(container.querySelectorAll(OPT_SEL)).filter(vis).length;
+    const total = Array.from(container.querySelectorAll(OPT_SEL)).filter(cand).length;
     if (total > 6) {
       for (const ch of container.children) {
-        const n = Array.from(ch.querySelectorAll(OPT_SEL)).filter(vis).length;
+        const n = Array.from(ch.querySelectorAll(OPT_SEL)).filter(cand).length;
         if (n >= 2 && n <= 6) { fc = ch; break; }
       }
     }
@@ -863,23 +1147,38 @@ public sealed class DomEngine
   });
 
   const questions = [];
-  // 从分组向上 ≤3 级找题号/题干（u3 与通用兜底共用）
+  // 从分组向上 ≤9 级找题号/题干（u3 与通用兜底共用）
+  // 🔴 原为 ≤3 级 —— 实测「通用作答」页（.u3-choice__question--options）从
+  //   .u3-option__content 到题目容器要 **8 层**：
+  //   content → .u3-option → [disable] → --option → cell → options → ques-options → section → u3-question-container
+  //   3 级够不到 → q.stem 恒为空、q.num=0（日志里「题 )」就是这么来的）。
+  //   后果：只能按选项文本匹配（「题库中置信(仅选项)」），再叠加全库答案精确命中 → 同题两个答案。
   const extractStem = (members, q) => {
     let anc = members[0].parentElement;
-    for (let up = 0; anc && up < 3 && !isTop(anc); up++) {
+    for (let up = 0; anc && up < 9 && !isTop(anc); up++) {
       if (members.every(m => anc.contains(m))) {
+        // 🔴 一旦祖先已经包含**别的题**的选项，就说明爬过头了 —— 再往上取题干必然串题。
+        //   本题选项数 = members.length；祖先内可见选项数更大 → 立刻停。
+        try {
+          const nOpt = Array.from(anc.querySelectorAll(OPT_SEL)).filter(cand).length;
+          if (nOpt > members.length) break;
+        } catch (e) {}
         if (!q.num) { try { const noEl = anc.querySelector(NO_SEL); if (noEl) { const v = parseInt(noEl.textContent.trim()); if (v > 0) q.num = v; } } catch (e) {} }
         if (!q.stem) {
           try {
-            const stemEl = Array.from(anc.querySelectorAll(QT_SEL)).find(e => !e.closest('[class*=option__content]') && !members.some(m => m.contains(e)));
+            // 候选必须**可见**且不是控件条/录音条 —— 原先只排除「在选项里 / 包着选项」，
+            //   于是隐藏的 UI 提示（.u3-qst-controls-text）一旦命中 QT_SEL 就会把题干顶替掉。
+            const stemEl = Array.from(anc.querySelectorAll(QT_SEL)).find(e => !e.closest('[class*=option__content]') && !members.some(m => m.contains(e)) && visBox(e) && !isCtl(e));
             if (stemEl) { q.stem = clean(stemEl).substring(0, 200); if (q.stem) return; }
           } catch (e) {}
           // 通用兜底：公共祖先去掉选项文本后的剩余文本（题号常与题干同节点，如 “4. What does…”）
+          // 改用**可见文本**（visTxt/innerText）并额外减去控件条文本 —— 原实现 clone+textContent
+          //   会读进隐藏提示（实测题干被顶替成「听录音 看原文 同类题」，进而 stemOk 判不中、
+          //   退化成「中置信(仅选项)」，点错选项。见 2026-09-30 session.log 21:49 段）。
           try {
-            const c = anc.cloneNode(true);
-            c.querySelectorAll('input,textarea,button,select,[class*=audio]').forEach(e => e.remove());
-            let t = normTxt(c.textContent);
-            for (const m of members) { const mt = normTxt(m.textContent); if (mt) t = t.split(mt).join(' '); }
+            let t = visTxt(anc);
+            anc.querySelectorAll('input,textarea,button,select,[class*=audio],[class*=qst-controls],[class*=play-record]').forEach(e => { const et = visTxt(e); if (et) t = t.split(et).join(' '); });
+            for (const m of members) { const mt = visTxt(m); if (mt) t = t.split(mt).join(' '); }
             t = normTxt(t).replace(/^\s*(\d{1,2})[.、)\s]/, (m0, d1) => { if (!q.num) q.num = parseInt(d1); return ''; });
             if (t.length >= 8) { q.stem = t.substring(0, 200); return; }
           } catch (e) {}
@@ -903,7 +1202,12 @@ public sealed class DomEngine
           if (!t) t = clean(o);
         }
         const oid = (o.getAttribute && o.getAttribute('u3-opt-id')) || '';         // 真实选项字母（可能与显示字母不同）
-        if (t || oid) q.opts.push({ t: t, c: isChecked(o) || isCheckedQst(o), id: oid });
+        // 回报**客户端自己的批改标记**（U3CompoLib `validateAnswer()`：判对给 .u3-qst-opt 加
+        //   `u3-right`、判错加 `u3-wrong`）—— 这是「答没答上」的**唯一权威事实**，
+        //   取代旧实现里「我点了几次」(_clickAttempts) 这种自记自账的判据。
+        const cls0 = (o.className || '') + ' ' + ((o.closest('[class*=option]') || {}).className || '');
+        if (t || oid) q.opts.push({ t: t, c: isChecked(o) || isCheckedQst(o), id: oid,
+                                  r: /u3-right/.test(cls0), w: /u3-wrong/.test(cls0) });
       } catch (e) {}
     }
     // 课程包直读 —— 题容器（u3compo-qst/[question_id]）内藏参考答案（.u3-qst-answer-cont，A-F 单字母）
@@ -917,7 +1221,7 @@ public sealed class DomEngine
     } catch (e) {}
     try {
       const inScope = (members[0].closest && members[0].closest('[class*=question]')) || scope;
-      q.inputs = Array.from(inScope.querySelectorAll(INPUT_SEL)).filter(vis).map(el => el.value || '');
+      q.inputs = Array.from(inScope.querySelectorAll(INPUT_SEL)).filter(cand).map(el => el.value || '');
     } catch (e) {}
     if (q.opts.length || q.inputs.length) questions.push(q);
   }
@@ -1044,7 +1348,63 @@ public sealed class DomEngine
       };
     } catch (e) {}
   }
-  return JSON.stringify({ questions, hasSwiper, swiperIndex, nextBtn, below, belowOther, fullText, pkCn, pkOpts, pkSpell, pkAudio, spellQ, spellFrags, generic, diag });
+  // 被客户端冻结（u3-disable）的题容器数 —— 把「静默 0 题」变成可诊断日志
+  // 客户端**已批改**的题数（带 u3-wrong / u3-right）—— 「答没答上/已被定结果」的权威计数
+  let judgedWrong = 0;
+  try { judgedWrong = questions.filter(q => (q.opts||[]).some(o => o.w || o.r)).length; } catch (e) {}
+  let frozenQst = 0;
+  try { frozenQst = Array.from((document.querySelector('.swiper-slide-active') || document.body).querySelectorAll('.u3compo-qst')).filter(q => q.classList.contains('u3-disable')).length; } catch (e) {}
+  // （用户建议）：读客户端自身状态当作答依据。出处 exam-zdcs.js 实证：
+  //   l=window, u=l.pageConfig → window.pageConfig；window.pageData=…；o=u3Client.getClientInfo(!0).isStudent。
+  //   客户端冻结前置条件 = o(学生) ∧ ¬M(pageData.submit) ∧ ¬isPractise；放音期 .examBar .play-img 带 playing。
+  let cli = null;
+  try {
+    const w = window;
+    const pc = w.pageConfig || null;
+    const pd = w.pageData || null;
+    let isStudent = null;
+    try { const f = w.u3Client && w.u3Client.getClientInfo; if (typeof f === 'function') { const r0 = f(true); if (r0) isStudent = !!r0.isStudent; } } catch (e) {}
+    const qe = s => { try { return document.querySelector(s); } catch (e) { return null; } };
+    const dis = el => !!(el && el.classList && el.classList.contains('u3-disable'));
+    const visEl = el => { try { if (!el) return false; const r = el.getBoundingClientRect(); const st = getComputedStyle(el); return r.width > 1 && r.height > 1 && st.display !== 'none' && st.visibility !== 'hidden'; } catch (e) { return false; } };
+    // 按**可见按钮文案**找控件（现场实测：最终提交按钮文案「 提交 」、二次确认「确认提交」）
+    const hasTextBtn = t => { try { for (const el of document.querySelectorAll('.btn, button, [role=button]')) { if (normTxt(el.textContent) === t && visEl(el)) return true; } } catch (e) {} return false; };
+    const pi = qe('.examBar .play-img');
+    const cu = qe('.u3-cur-number'), to = qe('.u3-total-number');
+    // 把「能不能翻页/交卷」也读出来 —— 推进（TryAdvance）的**判据**
+    //   （客户端实证：翻页/提交按钮被冻结时带 u3-disable；et/nt = prev/next，Zt()/te() 切换）
+    const pv = qe('.u3-pagination-button-prev'), nx = qe('.u3-pagination-button-next');
+    // 🔴 提交按钮按现场实测补齐（「通用作答」页 index-legacy 实证）：
+    //   最终提交按钮的文案是「 提交 」（norm 后 = 提交），只在最后一页 v-show；
+    //   CSS 里的类名是 .submit_btn（下划线），旧判据只认 .submit-btn（连字符）→ CliHasSubmit 恒 false。
+    let sb = qe('.submit-btn, .submit_btn');
+    if (!visEl(sb)) {
+      sb = null;
+      for (const el of document.querySelectorAll('.btn, button, [role=button]')) {
+        if (normTxt(el.textContent) === '提交' && visEl(el)) { sb = el; break; }
+      }
+    }
+    // 客户端「不允许推进/作答」时的提示条（exam-zdcs.js Xt() 实证：
+    // 正式模式点下一页 → showtoastPC「还没有播放这里的音频，暂时不能作答哟~」）—— 可作为硬证据
+    const tst = qe('.u3compo-toast');
+    cli = {
+      ok: true,
+      hasPC: !!pc,
+      isPractise: pc ? !!pc.isPractise : null,
+      submitPage: pd ? !!pd.submit : null,
+      isStudent: isStudent,
+      slides: (pc && pc.slides && pc.slides.length) || 0,
+      prevFound: !!pv, prevDis: !!pv && frozen(pv),
+      nextFound: !!nx, nextDis: !!nx && frozen(nx),
+      submitFound: !!sb, submitDis: !!sb && frozen(sb), submitVis: visEl(sb),
+      confirmFound: hasTextBtn('确认提交'),
+      playing: !!(pi && pi.classList.contains('playing')),
+      cur: cu ? normTxt(cu.textContent) : '',
+      total: to ? normTxt(to.textContent) : '',
+      toast: (tst && visEl(tst)) ? normTxt(tst.textContent).slice(0, 40) : ''
+    };
+  } catch (e) { cli = null; }
+  return JSON.stringify({ questions, frozenQst, judgedWrong, hasSwiper, swiperIndex, nextBtn, below, belowOther, fullText, pkCn, pkOpts, pkSpell, pkAudio, spellQ, spellFrags, generic, diag, cli });
 })()";
 
     private static string J(string s) => JsonSerializer.Serialize(s);
@@ -1075,10 +1435,35 @@ public sealed class DomEngine
             var r = doc.RootElement;
             var snap = new DomSnapshot();
             snap.HasSwiper = r.TryGetProperty("hasSwiper", out var hs) && hs.GetBoolean();
+            snap.FrozenQst = r.TryGetProperty("frozenQst", out var fq) ? fq.GetInt32() : 0;
             snap.SwiperIndex = r.TryGetProperty("swiperIndex", out var si) ? si.GetInt32() : -1;
             snap.OffscreenBelow = r.TryGetProperty("below", out var bl) ? bl.GetInt32() : 0;
             snap.OffscreenOther = r.TryGetProperty("belowOther", out var bo) ? bo.GetInt32() : 0;
             snap.FullText = r.TryGetProperty("fullText", out var ft) ? ft.GetString() ?? "" : "";
+            // 客户端状态（可选；页面上没有 pageConfig 时整块缺省，CliOk=false）
+            static bool JB(JsonElement o, string k)
+            {
+                if (!o.TryGetProperty(k, out var v)) return false;
+                return v.ValueKind == JsonValueKind.True;
+            }
+            if (r.TryGetProperty("cli", out var cl) && cl.ValueKind == JsonValueKind.Object)
+            {
+                snap.CliOk = JB(cl, "ok");
+                snap.CliIsPractise = JB(cl, "isPractise");
+                snap.CliSubmitPage = JB(cl, "submitPage");
+                snap.CliIsStudent = JB(cl, "isStudent");
+                snap.CliHasNextBtn = JB(cl, "nextFound");
+                snap.CliNextDisabled = JB(cl, "nextDis");
+                snap.CliHasSubmit = JB(cl, "submitFound");
+                snap.CliSubmitDisabled = JB(cl, "submitDis");
+                snap.CliSubmitVisible = JB(cl, "submitVis");
+                snap.CliConfirmFound = JB(cl, "confirmFound");
+                snap.CliToast = cl.TryGetProperty("toast", out var tst) ? tst.GetString() ?? "" : "";
+                snap.CliPlaying = JB(cl, "playing");
+                snap.CliPageLabel = (cl.TryGetProperty("cur", out var cu) ? cu.GetString() ?? "" : "")
+                                  + (cl.TryGetProperty("total", out var to) ? "/" + (to.GetString() ?? "") : "");
+                snap.CliFreezeMode = snap.CliIsStudent && !snap.CliSubmitPage && !snap.CliIsPractise;
+            }
             if (r.TryGetProperty("pkCn", out var pc)) snap.PkCn = pc.GetString() ?? "";
             if (r.TryGetProperty("pkOpts", out var po) && po.ValueKind == JsonValueKind.Array)
                 foreach (var o in po.EnumerateArray()) snap.PkOpts.Add(o.GetString() ?? "");
@@ -1105,6 +1490,9 @@ public sealed class DomEngine
                                 Clean = o.TryGetProperty("t", out var t) ? t.GetString() ?? "" : "",
                                 Checked = o.TryGetProperty("c", out var c) && c.GetBoolean(),
                                 OptId = o.TryGetProperty("id", out var oid) ? oid.GetString() ?? "" : "",
+                                // 客户端批改标记 —— 「答没答上」以它为准，不以「我点了几次」为准
+                                MarkedRight = o.TryGetProperty("r", out var mr) && mr.GetBoolean(),
+                                MarkedWrong = o.TryGetProperty("w", out var mw) && mw.GetBoolean(),
                             });
                     if (q.TryGetProperty("inputs", out var ins) && ins.ValueKind == JsonValueKind.Array)
                         foreach (var i in ins.EnumerateArray()) dq.Inputs.Add(i.GetString() ?? "");
@@ -1123,65 +1511,184 @@ public sealed class DomEngine
 
     /// <summary>选择题决策：返回本题应点击的 (选项文本, 匹配途径)。
     /// ⓪ 课程包直读：题容器 DOM 里藏有参考答案（.u3-qst-answer-cont，A-F）—— 100% 正确，直接点 u3-opt-id 对应项；
-    /// ① 题库匹配（题干+选项 → 映射选项，受 minConf 门槛）；
-    /// ② DOM 选项文本与题库答案原文精确相等（DOM 无 OCR 噪声，等同中置信，mid 档可用）；
-    /// ③ 低档兜底：未命中也点（与 OCR 引擎"低=全部都点"语义一致）。
-    /// 已选项、连续 MaxAttempts 次点击未确认选中的项不再点（防死循环）。</summary>
+    /// ① 实时答案优先：host 劫持「最新一次」抓包解析出的答案（BankService 实时暂存区）。
+    ///    **命中即止** —— 题目会变（同一题干在不同课程 / 同一次重做里答案可能完全不同，听力尤其，
+    ///    甚至选项文本一字不差、只有听力原文不同），题库里的旧答案不能用来作答，否则会点到旧答案
+    ///    或被"答案原文精确命中"同时命中两条不同答案、一次点两个选项。★听力作答只走这条★
+    ///    实时区里没有本题（未命中）才回退题库匹配 —— 这是用户定的唯一回退口；
+    /// ② 题库匹配（题干+选项 → 映射选项，受 minConf 门槛）；
+    /// ③ DOM 选项文本与题库答案原文精确相等（DOM 无 OCR 噪声，等同中置信，mid 档可用）；
+    /// ④ 低档兜底：未命中也点（与 OCR 引擎"低=全部都点"语义一致）。
+    /// **本方法不含任何"我点了几次"的判据**（MaxAttempts / 重试计数已整体删除）。
+    /// 是否点某选项，只看客户端标记：① 已选中(u3-selected/is-checked) 不点
+    /// ② 客户端已批改(u3-right/u3-wrong) 不点 ③ 冻结(u3-disable)的题在进本方法前已被 JsFrozenBody 滤掉。</summary>
     private List<(string Text, string OptId, string Via)> DecideChoice(DomQuestion q, ConfLevel minConf)
     {
         var res = new List<(string, string, string)>();
-        var ansTexts = BankService.AnswerTexts();
+        var optTexts = q.Opts.Select(x => x.Clean).ToList();
 
         // ⓪ 直读答案：u3-opt-id 是真实字母（页面可能把选项显示顺序打乱，u3-opt-mark 是显示字母）
+        // 🔴 答案键「终局化」（根治单选震荡）：
+        //   原实现只挑「**未选中**的答案键项」，一旦该项已被选中就静默落到 ②③④ —— 而选择题是
+        //   **单选**：题库/答案原文给的**另一个**选项一点下去，就会把答案键项取消选中，下一轮答案键项
+        //   又变回"未选中" → 两个通道来回抢，同一题反复点两个不同选项。
+        //   实证（2026-09-30 22:07:12→22:08:28 session.log）：题 #18 在 “Curious.”(答案原文精确命中)
+        //   与 “Emotional.”(DOM直读答案) 之间震荡 16 轮，白点 16 次（累计 67→84），最终也没点对。
+        //   现在：只要页面给了答案键（`.u3-qst-answer-cont`，课程包自带、权威），它就是本题**唯一**依据：
+        //     · 答案键项全部已选中 → 本题已答，直接终局（return 空，不回落，避免被别的通道改掉）；
+        //     · 有未选中的答案键项 → 点它（多字母键如 "AB" 逐个点，下一轮继续），同样终局。
+        //   仅当页面**没有**答案键、或答案键在页面上找不到对应 optId 时，才回落 ①②③④。
         if (q.AnsKey.Length > 0 && q.Qid.Length > 0)
         {
-            var hit = q.Opts.FirstOrDefault(o => !o.Checked && o.OptId.Equals(q.AnsKey, StringComparison.OrdinalIgnoreCase) && o.Clean.Length + o.OptId.Length > 0);
-            if (hit != null)
+            // 答案键可能是多字母（A-F 单字母，或 "AB" 这类多选题键）→ 用 IndexOf 兼顾两种
+            var keyOpts = q.Opts.Where(o => o.OptId.Length > 0 && q.AnsKey.IndexOf(o.OptId, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+            if (keyOpts.Count > 0)
             {
-                string key0 = q.Key + "|@id" + hit.OptId;
-                _clickAttempts.TryGetValue(key0, out var a0);
-                if (a0 < MaxAttempts)
+                foreach (var ko in keyOpts)
                 {
-                    _clickAttempts[key0] = a0 + 1;
-                    res.Add((hit.Clean.Length > 0 ? hit.Clean : "optId=" + hit.OptId, hit.OptId, "DOM直读答案"));
+                    if (ko.Checked) continue;                       // 该项已选中
+                    // 🔴 （用户口径·第 5 次重申）：**以客户端标记判「能不能答/该不该答」，
+                    //   不以「我点了几次」判**。客户端已给本题打过批改标记（validateAnswer() 打的
+                    //   u3-right / u3-wrong）= 它**已经收下并判定了这道题** ⇒ 绝不能再点，
+                    //   点只会去改一道客户端已定结果的题（而且会被丢弃，白点）。
+                    if (ko.MarkedRight || ko.MarkedWrong) continue;
+                    if (ko.Clean.Length + ko.OptId.Length == 0) continue;
+                    res.Add((ko.Clean.Length > 0 ? ko.Clean : "optId=" + ko.OptId, ko.OptId, "DOM直读答案"));
                 }
+                return res;   // ★ 终局：有答案键就不再走 ①②③④（无论本轮是否点成）
             }
-            if (res.Count > 0) return res;
         }
 
-        var r = Matcher.MatchBank(q.Stem, q.Opts.Select(x => x.Clean).ToList());
+        // 🔴 **一道单选题只允许有一个答案**（用户口径：为什么会给同一道题两个答案）。
+        //   走到这里说明本题没有可用答案键；只要已有任一项被客户端选中，本题就是「已答」——
+        //   不能再让实时/题库通道去点第二项：单选语义下点 B 会取消 A，下一轮 A 又变「未选中」，
+        //   两个选项就会无限来回（2026-11-21 18:19 日志：Nigeria. / Saudi Arabia. 交替 30 轮）。
+        //   ⚠️ 多选由上面的 ⓪ 答案键逐项点齐处理（只跳过已选中的键项），不受本判据影响。
+        if (q.Opts.Any(o => o.Checked)) return res;
+
+        // ① 实时答案优先（host 劫持「最新一次」抓包）。命中即止 —— 不再走题库/答案原文路径。
+        var (liveApply, liveHit) = JudgeLive(q, optTexts);
+        if (liveHit != null) { res.Add(liveHit.Value); return res; }
+        if (liveApply)
+        {
+            // 本题确实在本次抓包里，但目标项已作答 / 已达重试上限 / 答案对不上选项 → 不回退题库（免得点到旧答案）
+            if (Round % 10 == 1)
+                Emit($"第 {Round} 轮: 本题在「实时答案」里但无可点项（已作答或无法对应选项）——不回退题库，避免用到旧答案（题干: {Trunc(q.Stem, 30)}）");
+            return res;
+        }
+
+        // ②③④ 题库路径（实时区里没有本题时才会走到这里）
+        // 🔴 一道题**只出一个答案**。
+        //   原实现把「题库映射项」与「答案原文精确命中」写成两个相互独立的 if：
+        //     前者按本题映射点 Saudi Arabia.，后者又拿 **BankService.AnswerTexts() = 全库 291 题的全部答案**
+        //     去比选项文本，于是同一道单选题又点中 Nigeria. → 返回两个答案。
+        //   现在：先按题库映射定位**唯一**目标；只有映射失败时，才用**本题匹配条目自己的答案**
+        //   （r.BankAnsText）做一次精确兜底。**绝不再用全库答案给同一题加第二个候选**。
+        var r = Matcher.MatchBank(q.Stem, optTexts);
         int li = "ABCD".IndexOf(r.TargetAns, StringComparison.Ordinal);
 
+        DomOption? pick = null;
+        string pickVia = "";
         foreach (var o in q.Opts)
         {
             if (o.Checked) continue;
+            // 🔴 删掉「点满 MaxAttempts 次就放弃」的自记自账判据。
+            //   旧逻辑按**我自己的点击次数**放弃，完全不看客户端是否已放行/已判定 —— 这就是「硬靠点击」。
+            //   现判据（全部来自客户端标记）：① 已选中(Checked) 不再点 ② 客户端已批改(u3-right/u3-wrong) 不再点
+            //   ③ 冻结(u3-disable) 题根本进不到这里。若点击真的没生效，下一轮**还会**再试，
+            //   因为「是否已答」每轮都重新读客户端选中态，而不是数我的点击。
+            if (o.MarkedRight || o.MarkedWrong) continue;   // 客户端已判定本题 ⇒ 不再改
             string n = Matcher_Priv_Norm(o.Clean);
             if (n.Length == 0) continue;
-            string key = q.Key + "|" + n;
-            if (_clickAttempts.TryGetValue(key, out var att) && att >= MaxAttempts) continue;   // 已放弃
-
-            bool hit = false; string via = "";
             if (r.Level >= minConf && r.Mapped &&
                 ((li >= 0 && q.Opts.IndexOf(o) == li) ||
                  (r.TargetText.Length > 0 && Matcher_Priv_Norm(r.TargetText) == n)))
-            { hit = true; via = "题库" + r.Conf; }
-            if (!hit && minConf <= ConfLevel.Mid &&
-                ansTexts.Any(a => Matcher_Priv_Norm(a) == n))
-            { hit = true; via = "答案原文精确命中"; }
-            if (!hit && minConf == ConfLevel.Low)
-            { hit = true; via = "低档兜底"; }
+            { pick = o; pickVia = "题库" + r.Conf; break; }
+        }
+        // 映射失败时的精确兜底：只认**本题匹配条目自己的答案文本**，且只取一项。
+        if (pick == null && r.Level >= minConf && r.BankAnsText.Length > 0)
+        {
+            string bn = Matcher_Priv_Norm(r.BankAnsText);
+            var o = q.Opts.FirstOrDefault(x => !x.Checked && !x.MarkedRight && !x.MarkedWrong
+                                               && Matcher_Priv_Norm(x.Clean) == bn);
+            if (o != null) { pick = o; pickVia = "答案原文精确命中"; }
+        }
+        // 低置信兜底：也只点**一项**（原实现会把所有未选项全点一遍 —— 单选下必然自相取消）。
+        if (pick == null && minConf == ConfLevel.Low)
+        {
+            pick = q.Opts.FirstOrDefault(x => !x.Checked && !x.MarkedRight && !x.MarkedWrong);
+            if (pick != null) pickVia = "低档兜底";
+        }
+        if (pick != null) res.Add((pick.Clean, "", pickVia));   // 不再自增点击计数
+        return res;
+    }
 
-            if (hit)
+    /// <summary>
+    /// 用「实时答案暂存区」（host 劫持最新一次抓包）判定本题。返回 (Applicable, Hit)：
+    ///   Applicable=false → 本题不在本次抓包里，调用方**应**回退题库匹配（用户口径：只有未命中才回退）；
+    ///   Applicable=true  → 本题在本次抓包里，调用方**不得**回退题库；Hit 非空 = 定位到该项、应点击。
+    ///
+    /// 两条独立判定通道（任一成立即"本题在本次抓包里"）：
+    ///   ① 题干命中：与实时条目题干重合 ≥2 个实词（Matcher.MatchBank 的 StemOk），再按映射结果定位选项；
+    ///   ② 答案原文命中：某选项文本与实时答案原文归一化后完全相等
+    ///      —— 覆盖"题干过短（如 What?）导致词重合判不出"的题型；DOM 文本无 OCR 噪声，等同高置信。
+    ///
+    /// 为什么用 StemOk 而不是 minConf 当门槛：实时答案来自**本次课程自己的包**，
+    /// 题干重合 ≥2 实词 + 答案能映射到某选项（词重合 ≥0.6）已是很强的证据；
+    /// 若再叠 minConf=高，会让"高置信度"用户彻底用不上实时答案，与"听力作答必须来自当时的抓包"相悖。
+    /// </summary>
+    (bool Applicable, (string Text, string OptId, string Via)? Hit) JudgeLive(DomQuestion q, List<string> optTexts)
+    {
+        var lr = BankService.MatchLive(q.Stem, optTexts);
+        if (lr == null || string.IsNullOrEmpty(lr.BankAnsText)) return (false, null);
+
+        var nAns = Matcher_Priv_Norm(lr.BankAnsText);
+
+        // ② 答案原文精确命中（独立通道，不要求题干重合）
+        DomOption? hit = nAns.Length > 0
+            ? q.Opts.FirstOrDefault(o => Matcher_Priv_Norm(o.Clean) == nAns)
+            : null;
+
+        // ① 题干命中 → 用题干匹配给出的映射结果定位
+        bool stemOk = lr.StemOk;
+        if (hit == null && stemOk && lr.Mapped)
+        {
+            hit = q.Opts.FirstOrDefault(o => lr.TargetText.Length > 0 && Matcher_Priv_Norm(o.Clean) == Matcher_Priv_Norm(lr.TargetText));
+            if (hit == null && lr.TargetAns.Length > 0)
             {
-                _clickAttempts[key] = att + 1;   // 下一轮仍未选中则继续累加，到上限放弃
-                res.Add((o.Clean, "", via));
+                int li2 = "ABCD".IndexOf(lr.TargetAns, StringComparison.Ordinal);
+                if (li2 >= 0 && li2 < q.Opts.Count) hit = q.Opts[li2];
             }
         }
-        return res;
+
+        // ② 精确定位到选项 → 独占（命中即止）
+        if (hit != null)
+        {
+            if (hit.Checked) return (true, null);   // 已作答：本题确在本包里，正常结束，不回落（避免重答/点到旧答案）
+            // 🔴 删掉 MaxAttempts（「点满 8 次就不点」= 拿我的点击次数当判据）。
+            //   是否该点只看客户端标记：已选中(Checked) / 客户端已批改(u3-right|u3-wrong) / 冻结(u3-disable 进不到这)。
+            if (hit.MarkedRight || hit.MarkedWrong) return (true, null);   // 客户端已判定本题 ⇒ 不再改
+            return (true, (hit.Clean, "", "实时答案(本次抓包)"));
+        }
+
+        // ③ 🔴 未定位到**任何**可点选项 → 放行回退题库，不再独占。
+        //   原实现 `applicable = stemOk || hit != null`：只要题干词重合就独占 —— 而实时区是整个会话
+        //   **累积**的抓包答案（跨单元/跨页），题干词重合极易伪命中，一旦伪命中就把 ②③④ 整条
+        //   回退链路堵死。线上表现：日志刷「本题在「实时答案」里但无可点项…不回退题库」，
+        //   用户侧就是「一个都匹配不上」（2026-09-30 21:45 事故；重启后 CommitLiveAnswers 清空
+        //   实时区才恢复 —— 正是这一机制的指纹）。
+        //   用户口径本就写明「只有未命中才回退」；"定位不到可点项" = 未命中，故应当回退。
+        //   （"已选中"已在 ② 中单独处理：那是本题确在本包里的正常终局，继续独占。）
+        return (false, null);
     }
 
     private string? DecideFill(DomQuestion q, ConfLevel minConf)
     {
+        // ① 实时答案优先（同选择题口径）：题干命中即用，命中即止
+        var live = BankService.MatchLive(q.Stem, new List<string>());
+        if (live != null && live.StemOk && !string.IsNullOrEmpty(live.BankAnsText)) return live.BankAnsText;
+
+        // ② 未命中才回退题库
         var r = Matcher.MatchBank(q.Stem, new List<string>());
         if (r.Level >= minConf && !string.IsNullOrEmpty(r.BankAnsText)) return r.BankAnsText;
         return null;
@@ -1189,12 +1696,12 @@ public sealed class DomEngine
 
     // ---------------- 页面动作 ----------------
 
-    private sealed class ClickItem { public string Qid = ""; public string OptId = ""; public string Text = ""; }
+    private sealed class ClickItem { public string Qid = ""; public string OptId = ""; public string Text = ""; public string Key = ""; }
 
     /// <summary>点击选项（自研脚本）：支持 u3 诊断测试组件 —— 优先 question_id + u3-opt-id 组合定位
     /// （u3-opt-id 为真实字母，与显示顺序无关，配合 DOM 直读参考答案），退回文本匹配，再退通用 radio/checkbox。
     /// 执行上下文为工作帧（题目所在帧）。</summary>
-    private async Task<int> ClickOptionsAsync(List<ClickItem> items)
+    private async Task<(int Clicked, int Verified)> ClickOptionsAsync(List<ClickItem> items)
     {
         string script = @"
 (async (items) => {
@@ -1209,8 +1716,19 @@ public sealed class DomEngine
   // 仅凭视口相交不足以排除，必须显式判宿主 slide 是否为 active。非 swiper 页面恒为 true。
   const inActiveSlide = el => { try { if (!el || !el.closest) return true; const s = el.closest('.swiper-slide'); return s ? s.classList.contains('swiper-slide-active') : true; } catch (e) { return true; } };
   const visA = el => vis(el) && inActiveSlide(el);
+  // **不依赖视口**的判定（有布局盒 + 在当前活动页即可）。选项点击走 JS el.click()，与坐标无关；
+  //   只有滚轮需要视口内坐标 —— 所以「题在视口外」不该妨碍点选（用户口径：不下滑也能直接填答案）。
+  //   ⚠️ 必须带 inActiveSlide，否则会点到**别人页**的常驻题（翻车原因）。
+  const visBox = el => { try { const r = el.getBoundingClientRect(); const st = getComputedStyle(el); return r.width > 1 && r.height > 1 && st.display !== 'none' && st.visibility !== 'hidden'; } catch (e) { return false; } };
+  const visBoxA = el => visBox(el) && inActiveSlide(el);
+  // 冻结题判定（u3-disable = 客户端尚未允许作答）
+  // 冻结判定 = 能否作答的编码点，**与探针共用同一份实现**（C# JsFrozenBody）。
+  const frozenC = el => { " + JsFrozenBody + @" };
+  const cand = el => visBoxA(el) && !frozenC(el);
   const normTxt = s => (s || '').replace(/\s+/g, ' ').trim();
-  const clean = el => { const c = el.cloneNode(true); c.querySelectorAll('.u3-audioPlayer, [slot*=audio]').forEach(e => e.remove()); return normTxt(c.textContent); };
+  // 额外剔除「控件条 / 录音条」——实测 .u3-qst-controls-text（听录音/看原文/同类题）是**隐藏**
+  //   UI 提示，却会被 textContent 原样读进来，把题干/选项文本顶替成提示词。同根因两处（题干、选项）一起改。
+  const clean = el => { const c = el.cloneNode(true); c.querySelectorAll('.u3-audioPlayer, [slot*=audio], [class*=qst-controls], [class*=play-record]').forEach(e => e.remove()); return normTxt(c.textContent); };
   const stripLetter = t => { const m = t.match(/^([A-Fa-f])[.、)\s]+/); return m ? t.substring(m[0].length).trim() : t; };
   const isChecked = el => el.classList.contains('is-checked') || !!(el.closest('[class*=option]') && el.closest('[class*=option]').classList.contains('is-checked'));
   let scope = document.querySelector('.swiper-slide-active') || document.body;
@@ -1223,7 +1741,9 @@ public sealed class DomEngine
       } catch (e) {}
     }
   }
-  let clicked = 0;
+  let clicked = 0, verified = 0;
+  // 点后复核用的选中态判定（诊断测试组件 u3-selected / 老组件 is-checked / 已判正误 u3-right|u3-wrong）
+  const isSel = el => { try { return el.classList.contains('u3-selected') || el.classList.contains('is-checked') || el.classList.contains('u3-right') || el.classList.contains('u3-wrong'); } catch (e) { return false; } };
   for (const it of items) {
     const qid = (it && it.q) || '';
     const oid = (it && it.i) || '';
@@ -1237,7 +1757,7 @@ public sealed class DomEngine
     }
     // ② 文本匹配（u3-option / u3-qst-opt 通用）
     if (!target && wn) {
-      const els = Array.from(scope.querySelectorAll(OPT_SEL)).filter(vis);
+      const els = Array.from(scope.querySelectorAll(OPT_SEL)).filter(cand);
       for (const el of els) {
         if (isChecked(el) || isCheckedQst(el)) continue;
         const t = stripLetter(clean(el)).toLowerCase();
@@ -1249,7 +1769,7 @@ public sealed class DomEngine
         if (t && Math.min(t.length, wn.length) >= 4 && (t.includes(wn) || wn.includes(t))) { target = el; break; }
       }
     }
-    if (target && !vis(target)) target = null;   // 呈现门控：仅点击真实处于视口内的选项
+    if (target && !cand(target)) target = null;   // 布局盒 + 活动页 + 非冻结题
     if (target) {
       const clickTarget = target.classList.contains('u3-option-img') ? (target.querySelector('.u3-option-img__content') || target) : target;
       clickTarget.click();
@@ -1257,6 +1777,7 @@ public sealed class DomEngine
       if (rd && rd !== target) { try { rd.click(); } catch (e) {} }
       clicked++;
       await new Promise(r => setTimeout(r, 220 + Math.floor(Math.random() * 480))); // 非固定停顿，更像人工
+      if (isSel(target)) verified++;   // 点后复核 —— 客户端未放行时不记账，这里必须能看出来
       continue;
     }
     if (!wn) continue;
@@ -1268,7 +1789,8 @@ public sealed class DomEngine
     for (const root of roots) {
       let radios; try { radios = root.querySelectorAll('input[type=radio],input[type=checkbox]'); } catch (e) { continue; }
       for (const el of radios) {
-        if (!vis(el) || el.disabled || el.checked) continue;
+        if (!visBoxA(el) || el.disabled || el.checked) continue;
+        if (frozenC(el)) continue;   // 与探针共用同一份冻结判定（compose：原来这里各写一份）
         let t = '';
         let lab = el.closest ? el.closest('label') : null;
         if (!lab && el.id) { const rn = el.getRootNode(); if (rn && rn.querySelector) { try { lab = rn.querySelector('label[for=""' + el.id + '""]'); } catch (e2) {} } }
@@ -1283,20 +1805,25 @@ public sealed class DomEngine
           try { (lab || el).click(); } catch (e) { try { el.click(); } catch (e2) {} }
           clicked++;
           await new Promise(r => setTimeout(r, 220 + Math.floor(Math.random() * 480))); // 非固定停顿，更像人工
+          if (el.checked) verified++;   // 点后复核（通用 radio/checkbox 兜底路径）
           break outer;
         }
       }
     }
   }
-  return JSON.stringify({ clicked: clicked });
+  return JSON.stringify({ clicked: clicked, verified: verified });
 })(" + JsonSerializer.Serialize(items.Select(x => new { q = x.Qid, i = x.OptId, t = x.Text })) + @")";
         string json = await _cdp!.EvaluateStringAsync(script, 10000, _work?.Ctx);
         try
         {
             using var d = JsonDocument.Parse(json);
-            return d.RootElement.TryGetProperty("clicked", out var c) ? c.GetInt32() : 0;
+            var r = d.RootElement;
+            int ck = r.TryGetProperty("clicked", out var c) ? c.GetInt32() : 0;
+            // 缺 verified 字段时按「已生效」处理，保持旧行为（旧脚本/解析异常不误伤）
+            int vf = r.TryGetProperty("verified", out var v) ? v.GetInt32() : ck;
+            return (ck, vf);
         }
-        catch { return 0; }
+        catch { return (0, 0); }
     }
 
     /// <summary>填空：原生 setter 赋值 + input/change 事件（Vue 受控输入的通用写法），
@@ -1316,6 +1843,15 @@ public sealed class DomEngine
   // 仅凭视口相交不足以排除，必须显式判宿主 slide 是否为 active。非 swiper 页面恒为 true。
   const inActiveSlide = el => { try { if (!el || !el.closest) return true; const s = el.closest('.swiper-slide'); return s ? s.classList.contains('swiper-slide-active') : true; } catch (e) { return true; } };
   const visA = el => vis(el) && inActiveSlide(el);
+  // **不依赖视口**的判定（有布局盒 + 在当前活动页即可）。选项点击走 JS el.click()，与坐标无关；
+  //   只有滚轮需要视口内坐标 —— 所以「题在视口外」不该妨碍点选（用户口径：不下滑也能直接填答案）。
+  //   ⚠️ 必须带 inActiveSlide，否则会点到**别人页**的常驻题（翻车原因）。
+  const visBox = el => { try { const r = el.getBoundingClientRect(); const st = getComputedStyle(el); return r.width > 1 && r.height > 1 && st.display !== 'none' && st.visibility !== 'hidden'; } catch (e) { return false; } };
+  const visBoxA = el => visBox(el) && inActiveSlide(el);
+  // 冻结题判定（u3-disable = 客户端尚未允许作答）
+  // 冻结判定 = 能否作答的编码点，**与探针共用同一份实现**（C# JsFrozenBody）。
+  const frozenC = el => { " + JsFrozenBody + @" };
+  const cand = el => visBoxA(el) && !frozenC(el);
   let scope = document.querySelector('.swiper-slide-active') || document.body;
   if (scope.querySelectorAll(INPUT_SEL).length === 0) {
     for (const f of document.querySelectorAll('iframe,frame')) {
@@ -1326,7 +1862,7 @@ public sealed class DomEngine
       } catch (e) {}
     }
   }
-  const ins = Array.from(scope.querySelectorAll(INPUT_SEL)).filter(vis);
+  const ins = Array.from(scope.querySelectorAll(INPUT_SEL)).filter(cand);
   let filled = 0;
   const touched = [];
   for (const el of ins) {
@@ -1358,63 +1894,178 @@ public sealed class DomEngine
         catch { return 0; }
     }
 
-    /// <summary>长页防漏答（P1 回归加固）：把视口下方、含未选中选项的题滚动进视口。
-    /// 仅执行只读 + 平滑滚动（scrollIntoView），不点击、不改 DOM/内容；找不到目标或无可滚动容器返回 false。
-    /// 执行上下文沿用工作帧（与 ClickOptionsAsync / TryAdvanceAsync 一致）。</summary>
-    private async Task<bool> RevealBelowAsync()
+    /// <summary>长页防漏答：把视口下方、含未选中选项的题「滚进」视口。
+    /// 重写（用户反馈「DOM 里模拟滚动无法实现」）：
+    ///   原实现只有 `scrollIntoView({behavior:'smooth'})`，且**不核对是否真的滚动就 return true**。
+    ///   天学网 flipbook 是 Swiper 横向排列 + `overflow:hidden`，纵向滚动由 JS 接管（改 transform），
+    ///   这类页面上 `scrollIntoView` / `scrollTop` 都是空操作 —— 于是它既滚不动、又谎报成功，
+    ///   白耗 2 次重试轮次（每轮还会重新快照），下方题目始终漏答。
+    ///   现改为三步，每步都可核对：
+    ///     ① 只读探测：活动 slide 内、视口下方、含未选中的题 → 取其在**视口内**的落点 (x,y) 与当前 top；
+    ///     ② 受信任滚轮：CDP `Input.dispatchMouseEvent{type:'mouseWheel'}` 在该点派发（与 OCR 路径
+    ///        的 Win32 `WM_MOUSEWHEEL` 同源、属真实输入事件；原生滚动容器与 JS 接管的滚动都响应），
+    ///        ≤6 步、每步 `WheelStepPx`(=240px，由 160 提升 1.5×)、带随机停顿；
+    ///        页面看到的 isTrusted 为真，与人工滚轮一致；
+    ///     ③ 复核：重新统计「下方未答集合」，**没变化就如实返回 false + 原因**，绝不谎报。
+    /// 仅滚动，不点击、不改 DOM 内容。执行上下文沿用工作帧（与 ClickOptionsAsync / TryAdvanceAsync 一致）。
+    /// 返回 (是否真的滚动了, 原因)；原因既进日志，也决定「还值不值得再重试」（见 DoRoundAsync）。</summary>
+    private async Task<(bool Scrolled, string Reason)> RevealBelowAsync()
     {
-        string script = @"
+        const int MaxWheelSteps = 6;      // 每步 WheelStepPx px、最多约 1.5 屏（原 160px/1 屏）
+        // 单步内发送重试次数。CDP 的 ack 会**偶发**收不到（2026-09-30 实测：4s 超时，
+        //   而同一时刻 Runtime.evaluate 仍 1ms 返回 → 是偶发丢 ack，不是页面滚不动）。
+        const int WheelSendAttempts = 2;
+        long workCtx = _work?.Ctx ?? -1;
+        long? ctx = workCtx > 0 ? workCtx : null;
+
+        // ① 只读探测：最靠上的那道「视口下方未答题」+ 视口内的滚轮落点
+        string probe = @"
+(() => {
+  const M = 4;
+  const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+  if (vh <= 0 || vw <= 0) return JSON.stringify({ target: false, reason: 'no-viewport' });
+  const inActiveSlide = el => { try { const s = el.closest ? el.closest('.swiper-slide') : null; return s ? s.classList.contains('swiper-slide-active') : true; } catch (e) { return true; } };
+  // 单选语义 —— **任一选项已选中即视为本题已答**（原「存在未选中项」对单选永远为真）
+  const isUnansQ = qc => { try { const o = Array.from(qc.querySelectorAll('.u3-qst-opt')); return o.length > 0 && !qc.classList.contains('u3-disable') && !o.some(x => x.classList.contains('u3-selected') || x.classList.contains('is-checked')); } catch (e) { return false; } };
+  const scopes = [document.querySelector('.swiper-slide-active') || document.body];
+  document.querySelectorAll('iframe,frame').forEach(f => { try { const d = f.contentDocument; if (d && d.body) scopes.push(d.querySelector('.swiper-slide-active') || d.body); } catch (e) {} });
+  let best = null, nBelow = 0, minAll = null;
+  for (const sc of scopes) {
+    sc.querySelectorAll('.u3compo-qst').forEach(qc => {
+      try {
+        if (!inActiveSlide(qc)) return;                                  // 他页常驻题不得作为滚动目标
+        const r = qc.getBoundingClientRect();
+        if (!(r.width > 1 && r.height > 1)) return;                      // 无布局盒
+        if (minAll === null || r.top < minAll) minAll = r.top;           // 活动页内「最小 top」：随滚动单调下降
+        if (r.top < vh - M) return;                                      // 不在视口下方
+        if (!isUnansQ(qc)) return;
+        nBelow++;
+        if (best === null || r.top < best.top) best = { top: r.top, left: r.left, w: r.width };
+      } catch (e) {}
+    });
+  }
+  if (best === null) return JSON.stringify({ target: false, reason: 'no-target' });
+  // 滚轮落点必须**落在视口内**（CDP 派发到视口外的坐标可能被丢弃）；横向取该题中线。
+  // 纵向给**两个**候选（0.6 / 0.25 屏）：万一某点被「吞事件」的元素（音频控件等）挡住，还有备选。
+  const cx = Math.round(Math.min(vw - M - 2, Math.max(M + 2, best.left + best.w / 2)));
+  const cy = Math.round(Math.min(vh - M - 2, Math.max(M + 2, vh * 0.6)));
+  const cy2 = Math.round(Math.min(vh - M - 2, Math.max(M + 2, vh * 0.25)));
+  return JSON.stringify({ target: true, x: cx, y: cy, y2: cy2, n: nBelow, minAll: minAll === null ? -99999 : Math.round(minAll) });
+})()";
+        int tx, ty, ty2, minAllFirst;
+        try
+        {
+            string pj = await _cdp!.EvaluateStringAsync(probe, 8000, ctx);
+            using var pd = JsonDocument.Parse(pj);
+            var p = pd.RootElement;
+            if (!p.TryGetProperty("target", out var tg) || tg.ValueKind != JsonValueKind.True)
+                return (false, p.TryGetProperty("reason", out var rr) ? (rr.GetString() ?? "") : "no-target");
+            tx = p.TryGetProperty("x", out var xv) ? xv.GetInt32() : 0;
+            ty = p.TryGetProperty("y", out var yv) ? yv.GetInt32() : 0;
+            ty2 = p.TryGetProperty("y2", out var y2v) ? y2v.GetInt32() : ty;
+            minAllFirst = p.TryGetProperty("minAll", out var mv) ? mv.GetInt32() : -99999;
+        }
+        catch (Exception ex) { return (false, "probe-error:" + ex.GetType().Name); }
+        if (tx <= 0 || ty <= 0) return (false, "no-coord");
+
+        // ② 受信任滚轮 → ③ 复核（活动页是否真的滚动过）
+        // 🔴 判据必须是「活动页最小 top 变小」或「下方未答条数归零」：
+        //    下方集合会**从顶部缩减**（上面的题先滚进视口），只盯"下方最小 top"反而会变大 → 误判成没动。
+        bool moved = false;
+        string why = "wheel-ineffective";
+        for (int step = 1; step <= MaxWheelSteps; step++)
+        {
+            int wy = (step % 2 == 1) ? ty : ty2;      // 交替两个落点，绕开"吞事件"的元素
+            // 旧写法一次异常就 `return wheel-error`，被上层判成「结构性滚不动」→ 直接放行、**该题漏答**。
+            //   现在单步内重试（≤WheelSendAttempts 次、带抖动退避）；连接真的断了就立刻上报 `:disconnected`，
+            //   由上层置位强制重挂目标，下一轮重来。
+            bool sent = false;
+            Exception? sendErr = null;
+            for (int a = 1; a <= WheelSendAttempts && !sent; a++)
+            {
+                try
+                {
+                    await _cdp!.CallAsync("Input.dispatchMouseEvent",
+                        "{\"type\":\"mouseWheel\",\"x\":" + tx + ",\"y\":" + wy
+                        + ",\"deltaX\":0,\"deltaY\":" + WheelStepPx + ",\"button\":\"none\",\"clickCount\":0}", 4000);
+                    sent = true;
+                }
+                catch (Exception ex)
+                {
+                    sendErr = ex;
+                    if (_cdp == null || !_cdp.Connected) break;                        // 连接真断了：同一条连接重试没有意义
+                    if (a < WheelSendAttempts)
+                        await Task.Delay(200 + Random.Shared.Next(150), _cts?.Token ?? CancellationToken.None);
+                }
+            }
+            if (!sent)
+            {
+                bool dead = _cdp == null || !_cdp.Connected;
+                return (false, "wheel-error:" + (sendErr?.GetType().Name ?? "Unknown") + (dead ? ":disconnected" : ""));
+            }
+
+            await Task.Delay(80 + Random.Shared.Next(70), _cts?.Token ?? CancellationToken.None);
+
+            var (nNow, minAllNow, ok) = await BelowProbeAsync(ctx);
+            if (!ok) { why = "verify-error"; break; }
+            if (nNow == 0) return (true, "revealed");                                  // 下方已无可答题 → 目标已进视口
+            if (minAllNow < minAllFirst - 1) { moved = true; minAllFirst = minAllNow; why = "partial"; continue; }
+            why = moved ? "partial" : "wheel-ineffective";                              // 这一步没动：动过算部分生效，否则滚轮无效
+            break;
+        }
+        return (moved, why);
+    }
+
+    /// <summary>只读：返回「活动 slide 内、视口下方、含未选中选项」的题数，以及活动页内全部题的**最小 top**
+    /// （后者随页面下滚单调下降，是"到底有没有滚动"的可靠判据）。异常/取不到一律 Ok=false。</summary>
+    private async Task<(int Below, int MinAllTop, bool Ok)> BelowProbeAsync(long? ctx)
+    {
+        string js = @"
 (() => {
   const M = 4;
   const vh = window.innerHeight || document.documentElement.clientHeight || 0;
-  if (vh <= 0) return JSON.stringify({ scrolled: false });
-  const isUnanswered = el => { try { return !el.classList.contains('u3-selected') && !el.classList.contains('is-checked'); } catch (e) { return false; } };
-  // 与作答相同的活动作用域（含同源 iframe 回退）
-  const scopes = [];
-  const mainScope = document.querySelector('.swiper-slide-active') || document.body;
-  scopes.push(mainScope);
+  if (vh <= 0) return JSON.stringify({ ok: false });
+  const inActiveSlide = el => { try { const s = el.closest ? el.closest('.swiper-slide') : null; return s ? s.classList.contains('swiper-slide-active') : true; } catch (e) { return true; } };
+  // 单选语义 —— **任一选项已选中即视为本题已答**（原「存在未选中项」对单选永远为真）
+  const isUnansQ = qc => { try { const o = Array.from(qc.querySelectorAll('.u3-qst-opt')); return o.length > 0 && !qc.classList.contains('u3-disable') && !o.some(x => x.classList.contains('u3-selected') || x.classList.contains('is-checked')); } catch (e) { return false; } };
+  const scopes = [document.querySelector('.swiper-slide-active') || document.body];
   document.querySelectorAll('iframe,frame').forEach(f => { try { const d = f.contentDocument; if (d && d.body) scopes.push(d.querySelector('.swiper-slide-active') || d.body); } catch (e) {} });
+  let n = 0, minAll = null;
   for (const sc of scopes) {
-    const qcs = Array.from(sc.querySelectorAll('.u3compo-qst'));
-    for (const qc of qcs) {
+    sc.querySelectorAll('.u3compo-qst').forEach(qc => {
       try {
+        if (!inActiveSlide(qc)) return;
         const r = qc.getBoundingClientRect();
-        if (r.top >= vh - M) {
-          const opts = Array.from(qc.querySelectorAll('.u3-qst-opt'));
-          if (opts.some(isUnanswered)) {
-            // 找最近的可滚动祖先（无则直接对题容器滚动）；scrollIntoView 不改内容，只滚动
-            let el = qc, scroller = null;
-            while (el && el !== document.body && el !== document.documentElement) {
-              const ov = getComputedStyle(el).overflowY || getComputedStyle(el).overflow;
-              if (/auto|scroll|overlay/.test(ov)) { scroller = el; break; }
-              el = el.parentElement;
-            }
-            const target = scroller || qc;
-            target.scrollIntoView({ block: 'center', behavior: 'smooth' });
-            return JSON.stringify({ scrolled: true });
-          }
-        }
+        if (!(r.width > 1 && r.height > 1)) return;
+        if (minAll === null || r.top < minAll) minAll = r.top;
+        if (r.top < vh - M) return;
+        if (!isUnansQ(qc)) return;
+        n++;
       } catch (e) {}
-    }
+    });
   }
-  return JSON.stringify({ scrolled: false });
+  return JSON.stringify({ ok: true, n: n, minAll: minAll === null ? -99999 : Math.round(minAll) });
 })()";
         try
         {
-            string json = await _cdp!.EvaluateStringAsync(script, 8000, _work?.Ctx);
-            using var d = JsonDocument.Parse(json);
-            return d.RootElement.TryGetProperty("scrolled", out var s) && s.GetBoolean();
+            string rj = await _cdp!.EvaluateStringAsync(js, 8000, ctx);
+            using var d = JsonDocument.Parse(rj);
+            var r = d.RootElement;
+            if (!r.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True) return (0, 0, false);
+            int n = r.TryGetProperty("n", out var nv) ? nv.GetInt32() : 0;
+            int ma = r.TryGetProperty("minAll", out var mv) ? mv.GetInt32() : -99999;
+            return (n, ma, true);
         }
-        catch { return false; }
+        catch { return (0, 0, false); }
     }
 
     /// <summary>推进：优先"下一题/下一页"，无则"提交"。翻页成功以 swiper index 前进或正文变化为准。
     /// 在工作帧找按钮，找不到时回退主帧（翻页按钮可能挂在主文档）；验证按工作帧正文变化。</summary>
-    private async Task<bool> TryAdvanceAsync(CdpClient cdp, DomSnapshot snap)
-    {
-        string before = snap.FullText.Length > 500 ? snap.FullText[..500] : snap.FullText;
-        string script = @"
-(() => {
+    /// <summary>推进脚本（抽出为静态方法：探针可反射取到**同一份**脚本并在现场页面执行，
+    /// 不再靠"读代码推断"）。</summary>
+    private static string AdvanceScript(bool allowSubmit, bool allowNext, bool allowLineSubmit) => @"
+((allowSubmit, allowNext, allowLineSubmit) => {
   // v1.5.x 呈现门控：翻页/提交按钮也须真实处于视口内才点击（避免对未呈现的隐藏按钮误操作）
   // 原 `vis` 只判垂直、且直接丢弃「在 DOM 里但滚动到了视口外」的按钮 —— 实测该页
   // 「下一页」按钮 top=905 可见，但某些版式里按钮会落在滚动区外，导致 TryAdvance 永远返回 acted=''
@@ -1426,12 +2077,27 @@ public sealed class DomEngine
   const normTxt = s => (s || '').replace(/\s+/g, ' ').trim();
   const btnSel = '.x-button, .u3-button, .btn, button, [role=button]';
   // 候选必须在活动 slide 内（常驻的翻页控件可能同时存在于每个 slide，点错页会跳到别人那页）
-  const ok = el => el && shown(el) && !el.disabled && inActiveSlide(el);
+  // 翻页/提交按钮被客户端冻结（u3-disable 或 disabled 类，CSS pointer-events:none）时**不得点**——
+  //   否则客户端弹「还没有播放这里的音频，暂时不能作答哟~」且不翻页，我们却以为推进成功（急着翻页的根因）。
+  const ok = el => el && shown(el) && !el.disabled && inActiveSlide(el)
+      && !el.classList.contains('u3-disable') && !el.classList.contains('disabled')
+      // 🔴 客户端把翻页锁住时按钮带 `btn--locked`（现场 index-legacy 实证：
+      //   class: k(['btn', { 'btn--locked': w(N) }])，N = showLineSubmit）。这种按钮**可点但不前进**，
+      //   点了只 emit('navigationBlocked')。必须排除，否则每轮点一次「点了也不动」的下一页。
+      && !el.classList.contains('btn--locked');
   let hit = null, kind = '';
+  // 🔴 已经弹出「确认提交」就优先点它 —— 有未答题时点「提交」会弹二次确认，
+  //   不确认就会永远停在弹窗上（既不下发提交，也不前进）。文案现场实证 = 「确认提交」。
+  for (const el of document.querySelectorAll(btnSel)) {
+    if (!ok(el)) continue;
+    if (normTxt(el.textContent) === '确认提交') { hit = el; kind = 'submit-confirm'; break; }
+  }
   // u3 诊断测试组件 class 直定位（无文本）
-  const ub = document.querySelector('.u3-pagination-button-next');
+  // **是否允许点「下一页」由调用方按客户端条件决定**（正式模式 ¬isPractise ∧ ¬M 时客户端不推进流程，
+  //   点了只是 swiper 滑动 + 弹「暂时不能作答」→ 会造成「一直翻页」，故此时整段跳过 next 分支）。
+  const ub = allowNext ? document.querySelector('.u3-pagination-button-next') : null;
   if (ok(ub)) { hit = ub; kind = 'next'; }
-  if (!hit) {
+  if (!hit && allowNext) {
     for (const want of ['下一题', '下一页']) {
       for (const el of document.querySelectorAll(btnSel)) {
         if (!ok(el)) continue;
@@ -1440,36 +2106,131 @@ public sealed class DomEngine
       if (hit) break;
     }
   }
-  if (!hit) {
-    const sb = document.querySelector('.submit-btn');
+  if (!hit && allowSubmit) {
+    // 🔴 现场实证的最终提交按钮是 .submit_btn（下划线）+ 文案「 提交 」；
+    //   旧代码只认 .submit-btn（连字符）→ 永远找不到，最后一页只能干等。
+    let sb = document.querySelector('.submit-btn, .submit_btn');
+    if (!ok(sb)) sb = null;
+    if (!sb) {
+      for (const el of document.querySelectorAll(btnSel)) {
+        if (ok(el) && normTxt(el.textContent) === '提交') { sb = el; break; }
+      }
+    }
     if (ok(sb)) { hit = sb; kind = 'submit'; }
   }
-  if (!hit) {
+  if (!hit && allowSubmit) {
     for (const el of document.querySelectorAll(btnSel)) {
       if (!ok(el)) continue;
       if (/^提交(答卷|答案)?$/.test(normTxt(el.textContent))) { hit = el; kind = 'submit'; break; }
     }
   }
-  if (!hit) return JSON.stringify({ acted: '' });
+  // 🔴 下一页被客户端锁住（btn--locked）时，真正的下一步是「提交本题」。
+  //   现场源码实证（通用作答页 index-legacy）：
+  //     re = () => { N.value ? emit('navigationBlocked') : W+1 !== U && setActiveIndex(W+1) }   // N = showLineSubmit
+  //     N 为真时渲染 <button class=line_submit_btn>提交本题</button>（disabled / 「提交中」时不可点）
+  //   所以锁定时不要点 next，点 line_submit_btn；它不可用时就不点，等客户端放行。
+  if (!hit && allowLineSubmit && allowNext) {
+    const ls = document.querySelector('.line_submit_btn');
+    if (ok(ls) && !/提交中/.test(normTxt(ls.textContent))) { hit = ls; kind = 'line-submit'; }
+  }
+  if (!hit) {
+    // 如实回报「被客户端锁住」，C# 侧据此打日志（不再盲点）
+    let nb = document.querySelector('.u3-pagination-button-next');
+    if (!nb) {
+      for (const el of document.querySelectorAll(btnSel)) {
+        if (normTxt(el.textContent) === '下一页') { nb = el; break; }
+      }
+    }
+    const locked = !!(nb && nb.classList.contains('btn--locked'));
+    return JSON.stringify({ acted: '', locked: locked });
+  }
   // 仅因滚动离屏 → 先滚进来再点（Presentation 门控：避免对未呈现按钮操作）
   if (!inView(hit)) {
     try { hit.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (e) {}
-    if (!inView(hit)) return JSON.stringify({ acted: '', offscreen: true });
+    if (!inView(hit)) {
+      // 把按钮在**视口内**的落点交给 C#，由 C# 派发「受信任滚轮」把它滚进来后重跑本脚本。
+      // 旧实现此处直接 return acted=''（=放弃），而 注释已记录：按钮落在滚动区外时
+      // TryAdvance 永远返回 acted='' —— 正是翻页卡死的直接原因。
+      // 注意：不能在 JS 里自己造 wheel 事件 —— 合成事件 isTrusted=false，天学网这类
+      // 「纵向滚动由 JS 接管」的页面不认。
+      const rb = hit.getBoundingClientRect();
+      const vwc = window.innerWidth || document.documentElement.clientWidth || 0;
+      const vhc = window.innerHeight || document.documentElement.clientHeight || 0;
+      const bx = Math.round(Math.min(vwc - 6, Math.max(6, rb.left + rb.width / 2)));
+      const by = Math.round(Math.min(vhc - 6, Math.max(6, vhc * 0.6)));
+      return JSON.stringify({ acted: '', offscreen: true, x: bx, y: by });
+    }
   }
   hit.click();
   return JSON.stringify({ acted: kind });
-})()";
+})(" + (allowSubmit ? "true" : "false") + ", " + (allowNext ? "true" : "false") + ", " + (allowLineSubmit ? "true" : "false") + ")";
+
+    private async Task<(bool Advanced, string Acted)> TryAdvanceAsync(CdpClient cdp, DomSnapshot snap, bool allowNext, bool allowSubmit, bool allowLineSubmit)
+    {
+        string before = snap.FullText.Length > 500 ? snap.FullText[..500] : snap.FullText;
+        string script = AdvanceScript(allowSubmit, allowNext, allowLineSubmit);
         long workCtx = _work?.Ctx ?? -1;
         string json = "";
         try { json = await cdp.EvaluateStringAsync(script, 8000, workCtx > 0 ? workCtx : null); }
         catch { }
         string acted = "";
+        bool offscreen = false;
+        bool locked = false;
+        int fox = 0, foy = 0;
         try
         {
             using var d = JsonDocument.Parse(json);
-            acted = d.RootElement.TryGetProperty("acted", out var a) ? a.GetString() ?? "" : "";
+            var r = d.RootElement;
+            acted = r.TryGetProperty("acted", out var a) ? a.GetString() ?? "" : "";
+            offscreen = r.TryGetProperty("offscreen", out var o) && o.ValueKind == JsonValueKind.True;
+            locked = r.TryGetProperty("locked", out var lk) && lk.ValueKind == JsonValueKind.True;
+            fox = r.TryGetProperty("x", out var ox) ? ox.GetInt32() : 0;
+            foy = r.TryGetProperty("y", out var oy) ? oy.GetInt32() : 0;
         }
         catch { }
+        // 按钮「存在但被滚动推到视口外」→ 旧实现直接放弃（acted=''），对外表现为
+        //         「本页无未答内容，也未见可用的“下一页/提交”按钮」并就此卡住。
+        //         现改为：用受信任滚轮把它滚进视口，再**重跑同一脚本**（脚本自己会判 inView 通过后 click）。
+        if (acted.Length == 0 && offscreen && fox > 0 && foy > 0)
+        {
+            for (int step = 1; step <= 4 && acted.Length == 0; step++)
+            {
+                // 单步内重试（偶发丢 ack）；旧写法 `catch { break; }` 一次超时就放弃整条路径且**不留痕**。
+                bool sent = false;
+                Exception? sErr = null;
+                for (int a = 1; a <= 2 && !sent; a++)
+                {
+                    try
+                    {
+                        await cdp.CallAsync("Input.dispatchMouseEvent",
+                            "{\"type\":\"mouseWheel\",\"x\":" + fox + ",\"y\":" + foy
+                            + ",\"deltaX\":0,\"deltaY\":" + WheelStepPx + ",\"button\":\"none\",\"clickCount\":0}", 4000);
+                        sent = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        sErr = ex;
+                        if (!cdp.Connected) break;                                    // 连接已断：不再空耗
+                        if (a < 2) await Task.Delay(200 + Random.Shared.Next(150), _cts?.Token ?? CancellationToken.None);
+                    }
+                }
+                if (!sent)
+                {
+                    Emit($"“下一页/提交”按钮在视口外但滚轮派发失败（{sErr?.GetType().Name ?? "Unknown"}）—— 本轮放弃滚入");
+                    break;
+                }
+                await Task.Delay(90 + Random.Shared.Next(60), _cts?.Token ?? CancellationToken.None);
+                try
+                {
+                    json = await cdp.EvaluateStringAsync(script, 8000, workCtx > 0 ? workCtx : null);
+                    using var d3 = JsonDocument.Parse(json);
+                    acted = d3.RootElement.TryGetProperty("acted", out var a3) ? a3.GetString() ?? "" : "";
+                }
+                catch { }
+                if (acted.Length > 0)
+                    Emit($"“下一页/提交”按钮原在视口外 —— 已用滚轮滚入后点击（第 {step} 步）");
+            }
+        }
         if (acted.Length == 0 && workCtx > 0)
         {
             // 工作帧无按钮 → 回退主帧（第一帧）再试一次
@@ -1485,7 +2246,14 @@ public sealed class DomEngine
             }
             catch { }
         }
-        if (acted.Length == 0) return false;
+        if (acted.Length == 0)
+        {
+            // 🔴 把「客户端锁了下一页」如实说出来 —— 这不是“没按钮”，而是本段还没提交。
+            if (locked && Round % 5 == 1)
+                Emit($"第 {Round} 轮: 客户端锁定了「下一页」（btn--locked / showLineSubmit）—— 本段需先「提交本题」；"
+                     + "提交按钮当前不可用则等客户端放行");
+            return (false, "");
+        }
 
         // 等待页面变化（swiper index 前进、活动页指纹变化、或工作帧正文变化）
         // 新增 PageSig 判定 —— 很多 flipbook 没有 Swiper 实例（索引恒为 -1），
@@ -1502,27 +2270,42 @@ public sealed class DomEngine
                 if (s2.SwiperIndex >= 0 && snap.SwiperIndex >= 0 && s2.SwiperIndex != snap.SwiperIndex)
                 {
                     Emit($"{(acted == "next" ? "已翻页" : "已提交")}（swiper 第 {s2.SwiperIndex + 1} 页）");
-                    return true;
+                    return (true, acted);
                 }
                 if (s2.PageSig.Length > 0 && snap.PageSig.Length > 0 && s2.PageSig != snap.PageSig)
                 {
                     Emit(acted == "next" ? "已翻页（页面内容已变化）" : "已点击提交（页面内容已变化）");
-                    return true;
+                    return (true, acted);
                 }
                 string now = s2.FullText.Length > 500 ? s2.FullText[..500] : s2.FullText;
                 if (now != before)
                 {
                     Emit(acted == "next" ? "已翻页（页面内容已变化）" : "已点击提交（页面内容已变化）");
-                    return true;
+                    return (true, acted);
                 }
             }
-            catch { return false; }
+            catch { return (false, acted); }
         }
-        Emit($"点击“{(acted == "next" ? "下一页" : "提交")}”后页面无变化（可能已是最后一页）");
-        return false;
+        Emit($"点击“{(acted == "next" ? "下一页" : acted == "line-submit" ? "提交本题" : "提交")}”后页面无变化（可能已是最后一页）");
+        return (false, acted);
     }
 
     // ---------------- 终止判定 / 工具 ----------------
+
+    /// <summary>开考倒计时 / 考试已结束等「等待态」文本签名。
+    /// 出处（exam-zdcs.js 实证）：c.beginTime - Q &gt; 0 显示倒计时；Q &gt;= c.endTime 置 E=已结束；
+    /// 且比对的是**服务器时间**（改本机时间无效）。命中即应停止作答与推进，只等待。</summary>
+    private static bool IsWaitState(string fullText, out string matched)
+    {
+        matched = "";
+        if (string.IsNullOrEmpty(fullText)) return false;
+        var m = Regex.Match(fullText,
+            @"(距离开始|距离考试|未开始|尚未开始|考试已结束|已结束|已截止|等待开始|开始时间[:：])",
+            RegexOptions.IgnoreCase);
+        if (!m.Success) return false;
+        matched = m.Value;
+        return true;
+    }
 
     /// <summary>成绩/得分页签名（与 OCR 引擎 AutoEngine.IsEndPage 同一词表）。</summary>
     private static bool IsEndPage(string fullText, out string matched)

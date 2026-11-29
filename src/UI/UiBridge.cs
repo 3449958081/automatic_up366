@@ -16,6 +16,9 @@ public sealed class UiBridge
     private readonly AppConfig _cfg;
     private readonly AutoService _auto = new();
 
+    /// <summary>课程目录变更监视（后端定时扫描 + 主动推事件给界面，前端不持有定时器）。</summary>
+    public CourseWatchService Watch { get; } = new();
+
     /// <summary>在 UI 线程执行动作（MainForm 注入 BeginInvoke）。</summary>
     public Action<Action>? RunOnUi { get; set; }
     private static readonly JsonSerializerOptions JOpts = new() { PropertyNamingPolicy = null };
@@ -42,7 +45,7 @@ public sealed class UiBridge
 
         // ① 进程退出兜底：无论正常退出 / Environment.Exit / 主线程结束，都确保 hosts 还原
         //    （旧缺陷：关窗口只 Dispose WebView2，hosts 劫持残留 → 客户端下载全部 ERR_CONNECTION_REFUSED）
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => { try { _mc.Dispose(); } catch { } };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => { try { _mc.Dispose(); } catch { } try { Watch.Dispose(); } catch { } };
         // ② 启动自愈：上次异常退出残留的劫持块（本机 443 无人监听）在此立刻清除，
         //    用户不必手动点"停止接管"来还原。
         try { _mc.RecoverStaleMarker(); } catch { }
@@ -524,9 +527,17 @@ public sealed class UiBridge
         { _cfg.ClientExe = found; AppPaths.Save(_cfg); }
 
         // 集成：开始自动回答时若 hosts 劫持接管未在运行，则自动拉起抓题库（失败仅记接管日志，不阻断作答）
+        bool mcWasRunning = _mc.Running;
         if (!_mc.Running) { try { _mc.Start(); } catch { } }
+        bool mcJustStarted = !mcWasRunning && _mc.Running;
         var (ok, msg) = _auto.Start(title ?? "", proc ?? "", intervalMs, minConf ?? "mid", dir ?? "", engine ?? "ocr");
-        return J(new { ok, msg });
+
+        // 启动顺序防呆：这次才拉起接管、而客户端已经在跑 → 它的 DNS/连接早于 hosts，
+        // 抓取会时有时无。如实告诉前端，让用户退出重开客户端（不阻断作答）。
+        bool needClientRestart = mcJustStarted && ClientService.AnyRunning();
+        if (needClientRestart && ok)
+            msg += "（提示：客户端在接管前已运行，请完全退出后重新打开，抓取才可靠）";
+        return J(new { ok, msg, needClientRestart });
     }
 
     /// <summary>
@@ -545,6 +556,10 @@ public sealed class UiBridge
                     return J(new { ok = false, msg = "检测到客户端正在运行——请先【完全退出客户端】（含托盘），再点本按钮由工具带调试开关重启" });
                 return J(new { ok = false, needInstall = true, msg = "未检测到天学网客户端" });
             }
+            // 【顺序防呆】必须先把 hosts 写好、监听起来，再启动客户端。
+            // Chromium 会缓存 DNS 并复用已建立的连接：客户端先起、hosts 后写 → 部分下载仍走真实 CDN，
+            // 表现就是「有时抓到、有时抓不到」。这里把顺序固化，用户不需要记。
+            if (!_mc.Running) { try { _mc.Start(); } catch { } }
             // 同时开主进程 Node 调试口 --inspect=9229（逆向诊断用：dump 主进程模块源码/解密逻辑）
             var msg = ClientService.Launch(exe,
                 "--remote-debugging-port-u3=" + CdpClient.DefaultPort + " --inspect=9229");
@@ -554,9 +569,20 @@ public sealed class UiBridge
         catch (Exception e) { LogErr("AutoLaunchDom", e); return Err("后端启动失败: " + e.Message); }
     }
 
-    public string AutoStop() { _auto.Stop(); return J(new { ok = true, msg = "停止中…" }); }
+    public string AutoStop()
+    {
+        _auto.Stop();
+        CommitLive();   // 口径：本轮结束（停止自动回答）→ 把实时答案并入题库
+        return J(new { ok = true, msg = "停止中…" });
+    }
 
-    public string AutoStatus() => J(_auto.Status());
+    public string AutoStatus()
+    {
+        var s = _auto.Status();
+        // 口径：本轮结束（引擎判定自动回答已完成）→ 把实时答案并入题库。幂等，重复调用无副作用。
+        if (_auto.EndDetected) CommitLive();
+        return J(s);
+    }
 
     public string GetConf() => J(new
     {
@@ -585,18 +611,55 @@ public sealed class UiBridge
         catch (Exception e) { LogErr("SaveConf", e); return Err(e.Message); }
     }
 
+    /// <summary>持久化前端主题（light/dark/system）。开屏动画在 WebView2 起来之前读 theme.txt 取色。</summary>
+    public string SetTheme(string theme)
+    {
+        try
+        {
+            var t = (theme ?? "").Trim().ToLowerInvariant();
+            if (t != "light" && t != "dark") t = "system";
+            File.WriteAllText(AppPaths.ThemePath, t);
+        }
+        catch { }
+        return J(new { ok = true });
+    }
+
     // ---------- 假私有云（minicloud hosts 劫持 · 抓题库答案）----------
     private readonly MiniCloudService _mc = new();
 
-    public string McStart() => J(new { ok = true, msg = _mc.Start() });
-    public string McStop() => J(new { ok = true, msg = _mc.Stop() });
+    public string McStart()
+    {
+        var msg = _mc.Start();
+        // 接管前就已运行的客户端，Chromium 手里还是旧 DNS / 旧连接 → 必须先退出重开。
+        bool clientRunning = ClientService.AnyRunning();
+        bool needsRestart = _mc.Running && clientRunning;
+        if (needsRestart)
+            msg += "；检测到客户端已在运行——请完全退出客户端（含托盘）后重新打开，否则部分下载仍会走旧连接。";
+        return J(new { ok = true, msg, needsClientRestart = needsRestart });
+    }
+
+    public string McStop()
+    {
+        var msg = _mc.Stop();
+        CommitLive();   // 口径：本轮结束（停止接管）→ 把实时答案并入题库
+        return J(new { ok = true, msg });
+    }
+
     public string McCache() => J(new { ok = true, msg = _mc.DeleteFlipbooks() });
+
+    /// <summary>把「实时答案暂存区」并入题库（停止接管 / 自动回答结束 / 关闭软件三处调用）。幂等。</summary>
+    public int CommitLive()
+    {
+        try { return _mc.CommitLiveAnswers(); }
+        catch (Exception e) { LogErr("CommitLive", e); return 0; }
+    }
 
     /// <summary>清空抓包答案缓存（用户主动删除才删；不删则永久保留以扩大题库）。</summary>
     public string McClear()
     {
         var msg = _mc.ClearAnswers();
         BankService.ClearExternal();
+        BankService.ClearLive();   // 尚未并入题库的实时答案也一并丢弃
         return J(new { ok = true, msg });
     }
 
@@ -611,24 +674,93 @@ public sealed class UiBridge
         // 未运行时顺带做一次僵尸劫持自愈：hosts 有残留但本机 443 无人监听 → 立即清除，
         // 否则客户端所有下载都会 ERR_CONNECTION_REFUSED。
         if (!_mc.Running) _mc.RecoverStaleMarker();
+
+        // 启动顺序判据：客户端进程比接管更早启动 → 它可能仍用旧 DNS/旧连接，抓取不可靠。
+        var exe = ClientService.Find(_cfg);
+        var clientStart = ClientService.RunningStartTime(exe);
+        bool clientRunning = clientStart.HasValue || ClientService.AnyRunning();
+        bool clientStale = _mc.Running && clientStart.HasValue && _mc.StartedAt != default
+                           && clientStart.Value < _mc.StartedAt.AddSeconds(-1);
+        bool dnsOk = !_mc.Running || _mc.DnsPointsToLoopback();
+        bool markerOk = _mc.Running ? _mc.MarkerComplete() : !_mc.Hijacked;
+
         return J(new
         {
             ok = true,
             running = _mc.Running,
             hijacked = _mc.Hijacked,
             hostsStale = !_mc.Running && _mc.Hijacked,   // 前端据此提示"残留劫持，点停止接管可还原"
+            clientRunning,
+            clientStale,
+            dnsOk,
+            markerOk,
+            mcStartedAt = _mc.StartedAt == default ? 0 : new DateTimeOffset(_mc.StartedAt).ToUnixTimeMilliseconds(),
+            clientStartedAt = clientStart.HasValue ? new DateTimeOffset(clientStart.Value).ToUnixTimeMilliseconds() : 0,
             answers = McAnswerCount(),
+            live = BankService.LiveCount,                // 实时答案：本轮抓到、尚未并入题库
             words = WordBank.Count,
             log = _mc.LogText
         });
     }
 
+    /// <summary>
+    /// 关闭前的确认信息（判定与文案在 <see cref="CloseGuard"/>，纯函数、可离线验证）。
+    /// **只在"有关不掉的在途状态"时才需要确认**：自动回答在跑 / 接管在跑 / 有尚未并入题库的实时答案。
+    /// </summary>
+    public (bool Need, string Msg) CloseConfirmInfo()
+    {
+        bool autoRunning = false, mcRunning = false;
+        try { autoRunning = _auto.Running; } catch { }
+        try { mcRunning = _mc.Running; } catch { }
+        return CloseGuard.Build(autoRunning, mcRunning, BankService.LiveCount);
+    }
+
     /// <summary>程序退出/关闭窗口时调用：停止自动答题并**确保 hosts 一定还原**（历史缺陷：关窗口不清 hosts）。</summary>
     public void Shutdown()
     {
+        CommitLive();   // 先并入库/落盘：这是"本轮实时答案"最后的机会（内存态，退出即失）
+        // 只停定时器，**不要清 _cfg.WatchEnabled**：那是用户偏好，下次启动 ResumeWatch 要用。
+        try { Watch.Stop(); } catch { }
         try { _auto.Stop(); } catch { }
         try { _mc.Dispose(); } catch { }
     }
+
+    /// <summary>开启/关闭课程目录监视。enabled 传 1/0（路由层 I() 只读数字，bool 会落默认值）。</summary>
+    public string WatchSet(int enabled, string dir, int intervalMs)
+    {
+        try
+        {
+            if (enabled == 1)
+            {
+                if (string.IsNullOrWhiteSpace(dir))
+                    return J(new { ok = false, msg = "还没有数据目录，先扫描一次课程库" });
+                Watch.Start(dir, intervalMs);
+            }
+            else Watch.Stop();
+            // 偏好归后端：状态与定时都在后端了，就不能再让前端用 localStorage 记开关，
+            // 也不能只在内存里记（重启即失效 = 相对旧版的静默退化）。
+            _cfg.WatchEnabled = Watch.Enabled;
+            AppPaths.Save(_cfg);
+            return J(new { ok = true, enabled = Watch.Enabled, dir = Watch.Dir, intervalMs = Watch.IntervalMs });
+        }
+        catch (Exception e) { LogErr("WatchSet", e); return Err(e.Message); }
+    }
+
+    /// <summary>
+    /// 启动恢复上次开启的监视。必须晚于 MainForm 订阅 Watch.Changed，否则恢复期间的变化推不到界面。
+    /// 目录取启动期已归一化的 _cfg.ScanDir，与界面 init() 从 /api/defaultdir 拿到的是同一个值。
+    /// 目录已不存在（换机/盘符掉线）时保持关闭，不写一个「开着却盯不到东西」的状态。
+    /// </summary>
+    public void ResumeWatch()
+    {
+        if (!_cfg.WatchEnabled) return;
+        if (string.IsNullOrWhiteSpace(_cfg.ScanDir) || !Directory.Exists(_cfg.ScanDir)) return;
+        try { Watch.Start(_cfg.ScanDir, 12000); }
+        catch (Exception e) { LogErr("ResumeWatch", e); }
+    }
+
+    public string WatchStatus()
+        => J(new { ok = true, enabled = Watch.Enabled, dir = Watch.Dir, intervalMs = Watch.IntervalMs });
 
     public string McList()
     {
@@ -647,6 +779,20 @@ public sealed class UiBridge
     public string McAnswers()
     {
         try { return File.ReadAllText(_mc.AnswersPath); }
+        catch { return "[]"; }
+    }
+
+    /// <summary>本轮抓到、**尚未并入题库**的「实时答案」（自动回答优先使用这批；本轮结束后并入题库）。</summary>
+    public string McLive()
+    {
+        try
+        {
+            var items = BankService.LiveSnapshot()
+                .Select(x => new { qt = x.Qt, ans = x.Opts.Count > 0 ? x.Opts[0] : "" })
+                .Where(x => x.ans.Length > 0)
+                .ToList();
+            return J(items);
+        }
         catch { return "[]"; }
     }
 

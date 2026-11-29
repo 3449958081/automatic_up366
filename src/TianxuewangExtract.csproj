@@ -15,12 +15,14 @@
     <AssemblyName>天学网答案提取</AssemblyName>
     <RootNamespace>TxwExtract</RootNamespace>
     <!-- 全项目唯一版本号源：程序集/文件版本、webui 徽章（运行时注入）、安装包（iss 读产物）全部由此派生 -->
-    <Version>1.1.0</Version>
+    <Version>2.0.0</Version>
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
     <PublishSingleFile>false</PublishSingleFile>
-    <SelfContained>false</SelfContained>
+    <!-- 自包含发布：把 .NET 8 运行时一起打包进 publish，目标机零前置依赖，干净机器直接能跑。
+         代价是体积大（.NET 运行时 ~206MB + Tesseract 177MB ≈ 383MB 安装目录）。 -->
+    <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <!-- AOT 预编译：减少首次启动 JIT 时间（发布体积略增，启动明显加快） -->
+    <!-- ReadyToRun 预编译：减少首次启动 JIT 时间（发布体积略增，启动明显加快） -->
     <PublishReadyToRun>true</PublishReadyToRun>
     <!-- WebView2 元包同时带 WinForms/Wpf 程序集，造成 MSB3277 版本解析噪音（不影响产物），屏蔽 -->
     <NoWarn>$(NoWarn);MSB3277</NoWarn>

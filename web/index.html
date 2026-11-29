@@ -1,1628 +1,2363 @@
-<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>天学网答案提取</title>
 <style>
-  :root{
-    /* ===== Apple 系统色（HIG System Colors · Light） ===== */
-    --blue:#007AFF;--blue-press:#0058D9;--blue-hover:#0A84FF;--blue-soft:#EDF4FF;--blue-line:#B9D7FF;
-    /* 兼容旧变量名：所有 class / JS 生成的 HTML 仍在引用，勿删 */
-    --pri:var(--blue);--pri-d:var(--blue-press);--pri-soft:var(--blue-soft);--pri-line:var(--blue-line);
-    /* 中性色（Apple Grays） */
-    --bg:#F5F5F7;--card:#FFFFFF;--fill:#F2F2F7;--fill-2:#E9E9ED;
-    --bd:rgba(0,0,0,.09);--bd-strong:#D2D2D7;--sep:rgba(60,60,67,.13);
-    --t:#1D1D1F;--sub:#6E6E73;--ter:#86868B;
-    /* 语义色（沿用原语义：--ok=答案红 / --new=成功绿 / --warn=琥珀） */
-    --ok:#FF3B30;--ok-hover:#D70015;--ok-active:#B3220F;--ok-soft:#FFF0EF;--ok-line:#FFD9D6;
-    --new:#248A3D;--new-soft:#E9F9EE;--new-line:#B8E6C8;
-    --old-soft:#F2F2F7;--old-line:#DCDCE1;
-    --warn:#C77700;--warn-soft:#FFF6E5;--warn-line:#FFE0AE;
-    --sh:0 1px 2px rgba(0,0,0,.05),0 .3px .8px rgba(0,0,0,.04);
-    --sh-h:0 6px 20px rgba(0,0,0,.10),0 1px 3px rgba(0,0,0,.05);
-    --r:14px;    /* 卡片 */
-    --rc:10px;   /* 内嵌块 / 输入 / 日志 */
-    --rb:8px;    /* 按钮 */
-    --rl:7px;    /* 商标：Apple 方圆形 ≈ size×22% */
-    /* 深色模式要切换的派生色（原先写死 #fff / #FAFAFA 的地方一律改引用这些） */
-    --surf:#FAFAFA;        /* 表头 / 内嵌块底 */
-    --dot:#C7C7CC;         /* 状态点、虚线边框、单选圈 */
-    --tab-on:#FFFFFF;      /* 分段控件选中 pill */
-    --head-bg:rgba(250,250,252,.78);
-    --ok-text:#B3261E;     /* 危险分区正文 */
-    --sb:rgba(0,0,0,.20);  /* 滚动条滑块 */
-    --sb-h:rgba(0,0,0,.34);
-  }
-  /* ===== 深色模式（html.dark）===== */
-  html.dark{
-    --blue:#0A84FF;--blue-press:#409CFF;--blue-hover:#409CFF;--blue-soft:#0A2A4A;--blue-line:#123C63;
-    --bg:#000000;--card:#1C1C1E;--fill:#2C2C2E;--fill-2:#3A3A3C;
-    --bd:rgba(255,255,255,.10);--bd-strong:#48484A;--sep:rgba(255,255,255,.10);
-    --t:#F5F5F7;--sub:#98989F;--ter:#8E8E93;
-    --ok:#FF453A;--ok-hover:#FF6961;--ok-active:#D63A30;--ok-soft:#3A1A19;--ok-line:#5C2A27;
-    --new:#30D158;--new-soft:#123322;--new-line:#1E5433;
-    --old-soft:#2C2C2E;--old-line:#48484A;
-    --warn:#FFD60A;--warn-soft:#3A3210;--warn-line:#5A4E18;
-    --sh:0 1px 2px rgba(0,0,0,.40),0 .3px .8px rgba(0,0,0,.30);
-    --sh-h:0 6px 20px rgba(0,0,0,.55),0 1px 3px rgba(0,0,0,.40);
-    --surf:#232325;--dot:#48484A;--tab-on:#636366;
-    --head-bg:rgba(28,28,30,.78);--ok-text:#FFB4AF;--sb:rgba(255,255,255,.24);--sb-h:rgba(255,255,255,.40);
-  }
-  *{box-sizing:border-box}
-  html{scroll-behavior:smooth}
-  /* 导出落盘提示条：固定右上，明示文件保存位置，可打开文件夹/复制路径 */
-  .exp-tip{position:fixed;top:14px;right:14px;z-index:9999;display:none;align-items:center;gap:8px;
-    max-width:min(760px,88vw);padding:10px 12px;background:var(--card);color:var(--t);
-    border:1px solid var(--bd-strong);border-radius:var(--rc);box-shadow:var(--sh-h);font-size:13px}
-  .exp-tip b{color:var(--new);white-space:nowrap}
-  .exp-tip code{background:var(--fill);border:1px solid var(--bd);border-radius:6px;padding:2px 6px;
-    font-family:ui-monospace,Consolas,monospace;font-size:12px;cursor:copy;
-    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:340px}
-  .exp-tip .warn{color:var(--warn);font-size:12px}
-  .exp-tip .ops{display:flex;gap:6px;flex-shrink:0}
-  .exp-tip .ops button{background:var(--fill);color:var(--t);border:1px solid var(--bd-strong);
-    border-radius:var(--rb);padding:4px 9px;font-size:12px;cursor:pointer}
-  .exp-tip .ops button:hover{background:var(--fill-2)}
-  body{margin:0;background:var(--bg);color:var(--t);line-height:1.5;font-size:14px;
-    font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','SF Pro Display','Helvetica Neue','PingFang SC','Hiragino Sans GB','Microsoft YaHei UI','Microsoft YaHei',system-ui,sans-serif;
-    letter-spacing:-.01em;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
-  /* ---- 顶栏（几何被开屏动画落点锁定：高 58 / 左右 padding 22 / logo 32，勿动） ---- */
-  header{position:sticky;top:0;z-index:20;height:58px;padding:0 22px;display:flex;align-items:center;gap:12px;
-    background:var(--head-bg);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);
-    border-bottom:1px solid var(--bd)}
-  /* 商标配色 = 旧版 v1.3.x 品牌蓝（用户 2026-09-19 指定；与 app.ico / SplashForm.Cblue 同色） */
-  .logo{width:32px;height:32px;border-radius:var(--rl);background:linear-gradient(135deg,#3a63f3,#6b8bff);
-    display:flex;align-items:center;justify-content:center;flex:none;
-    box-shadow:0 2px 8px rgba(15,23,42,.15),inset 0 1px 0 rgba(255,255,255,.30)}
-  /* 勾占商标宽 62.5%（= app.ico CHECK_SCALE 1.0 = SplashForm P(r,0.27..0.76)），三处必须同值 */
-  .logo svg{width:100%;height:100%;display:block}
-  .brand{min-width:0}
-  header h1{font-size:15px;margin:0;font-weight:600;letter-spacing:-.012em;white-space:nowrap}
-  .ver{display:inline-block;vertical-align:2px;margin-left:7px;padding:1px 7px;border-radius:99px;
-    background:var(--blue-soft);border:1px solid var(--blue-line);color:var(--blue);
-    font-size:10.5px;font-weight:600;letter-spacing:0;font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace}
-  header .sub{color:var(--ter);font-size:11.5px;margin-top:1px;letter-spacing:0;white-space:nowrap}
-  .head-sp{flex:1}
-  /* ---- 分段控件（Apple Segmented Control · 内嵌顶栏，不再单独占一行） ---- */
-  .seg{display:inline-flex;flex:none;background:rgba(118,118,128,.12);border-radius:9px;padding:2px}
-  .tab{position:relative;height:28px;padding:0 14px;border:none;background:none;border-radius:7px;
-    font-size:13px;font-weight:500;color:var(--t);cursor:pointer;white-space:nowrap;font-family:inherit;
-    letter-spacing:-.008em;transition:background .2s cubic-bezier(.32,.72,0,1),box-shadow .2s,font-weight .2s;
-    box-shadow:none;transform:none}
-  .tab:hover{background:var(--fill);color:var(--t);transform:none;box-shadow:none}
-  .tab.active{background:var(--tab-on);color:var(--t);font-weight:600;
-    box-shadow:0 3px 8px rgba(0,0,0,.12),0 3px 1px rgba(0,0,0,.04);transform:none}
-  /* ---- 布局：主区 + 340px 右栏 ---- */
-  main{padding:16px 22px 40px}
-  .tabpane{display:none}
-  .tabpane.active{display:block}
-  .tabpane.active>*{animation:rise .34s cubic-bezier(.32,.72,0,1) both}
-  .tabpane.active>*:nth-child(2){animation-delay:.05s}
-  .tabpane.active>*:nth-child(n+3){animation-delay:.1s}
-  @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-  @keyframes fadein{from{opacity:0}to{opacity:1}}
-  /* ---- 两种正式版式（勿再用内联 grid-template-columns 打补丁）----
-     .layout-work = 工作台型：主区 + 340px 右栏，边操作边看实时日志/结果 → 自动回答 / 抓包
-     .layout-task = 任务型：单列通栏，输入→结果，结果需横向宽度 → 搜题 / 扫描 */
-  .layout-work{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;align-items:start}
-  .layout-task{display:block}
-  .col-main{min-width:0}
-  .col-side{min-width:0}
-  @media (max-width:1100px){ .layout-work{grid-template-columns:minmax(0,1fr)} }
-  @media (max-width:1080px){ header .sub{display:none} }
-  @media (max-width:900px){ header{padding:0 14px;gap:8px} .tab{padding:0 10px;font-size:12.5px} main{padding:14px 14px 32px} }
-  /* ---- 指标卡（每页 2 张，仅放有后端支撑的状态） ---- */
-  .metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:14px}
-  @media (max-width:720px){ .metrics{grid-template-columns:minmax(0,1fr)} }
-  .metric{background:var(--card);border:1px solid var(--bd);border-radius:var(--r);box-shadow:var(--sh);
-    padding:13px 16px;display:flex;align-items:flex-start;gap:11px}
-  .metric .dot{width:8px;height:8px;border-radius:50%;background:var(--dot);flex:none;margin-top:6px;transition:background .25s,box-shadow .25s}
-  .metric.on .dot{background:var(--new);box-shadow:0 0 0 3px rgba(52,199,89,.18)}
-  .metric .k{font-size:11.5px;color:var(--ter);font-weight:500;letter-spacing:0}
-  .metric .v{font-size:20px;font-weight:600;letter-spacing:-.022em;color:var(--t);line-height:1.25;margin-top:1px}
-  .metric .s{font-size:11.5px;color:var(--ter);letter-spacing:0;margin-top:1px}
-  /* ---- 卡片 ---- */
-  .card{background:var(--card);border:1px solid var(--bd);border-radius:var(--r);box-shadow:var(--sh);padding:16px 18px;margin-bottom:14px}
-  .layout-task>.card:last-child,.col-main>.card:last-child,.col-side>.card:last-child{margin-bottom:0}
-  .ct{font-size:13.5px;font-weight:600;color:var(--t);letter-spacing:-.01em;margin:0 0 10px}
-  .ct .cd{font-weight:400;margin-left:6px}
-  .cd{font-size:12.5px;color:var(--sub);line-height:1.6}
-  .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-  .toolbar+.toolbar{margin-top:10px}
-  label{font-size:12.5px;color:var(--sub);font-weight:500;letter-spacing:-.004em}
-  /* ---- 控件 ---- */
-  input[type=text],input[type=number],select{height:32px;padding:0 10px;border:1px solid var(--bd-strong);border-radius:var(--rb);
-    font-size:13px;background:var(--card);color:var(--t);transition:border-color .15s,box-shadow .15s;outline:none;font-family:inherit;letter-spacing:-.006em}
-  input[type=text]:focus,input[type=number]:focus,select:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(0,122,255,.18)}
-  #dir{min-width:300px;flex:1;max-width:520px;font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace;font-size:12.5px}
-  select{cursor:pointer}
-  textarea{width:100%;border:1px solid var(--bd-strong);border-radius:var(--rc);padding:11px 12px;font-size:13px;
-    font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Courier New',monospace;background:var(--card);color:var(--t);
-    outline:none;resize:vertical;transition:border-color .15s,box-shadow .15s;line-height:1.6}
-  textarea:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(0,122,255,.18)}
-  button{height:32px;padding:0 14px;border:1px solid var(--bd-strong);border-radius:var(--rb);background:var(--card);cursor:pointer;
-    font-size:13px;font-weight:500;color:var(--t);letter-spacing:-.008em;font-family:inherit;
-    box-shadow:0 1px 2px rgba(0,0,0,.04);transition:background .15s,border-color .15s,box-shadow .15s,transform .1s}
-  button:hover{background:var(--surf);border-color:var(--dot)}
-  button:active{background:var(--fill);transform:scale(.98)}
-  button.primary{background:var(--blue);color:#fff;border-color:transparent;
-    box-shadow:0 1px 3px rgba(0,122,255,.32),inset 0 1px 0 rgba(255,255,255,.20)}
-  button.primary:hover{background:var(--blue-hover);border-color:transparent;box-shadow:0 3px 10px rgba(0,122,255,.35),inset 0 1px 0 rgba(255,255,255,.20)}
-  button.primary:active{background:var(--blue-press)}
-  button.danger{background:var(--ok);color:#fff;border-color:transparent;box-shadow:0 1px 3px rgba(255,59,48,.30)}
-  button.danger:hover{background:var(--ok-hover);border-color:transparent;box-shadow:0 3px 10px rgba(255,59,48,.35)}
-  button.danger:active{background:var(--ok-active)}
-  button:disabled{opacity:.4;cursor:not-allowed;transform:none;box-shadow:none}
-  .icon-btn{width:28px;height:28px;padding:0;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;font-size:13px;color:var(--sub)}
-  /* ---- 表格 ---- */
-  .tbl-wrap{background:var(--card);border:1px solid var(--bd);border-radius:var(--r);overflow:auto;box-shadow:var(--sh)}
-  table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px}
-  th,td{border-bottom:1px solid var(--sep);padding:10px 14px;text-align:left;vertical-align:top}
-  th{background:var(--surf);font-weight:600;color:var(--ter);font-size:11.5px;letter-spacing:.02em;position:sticky;top:0;z-index:2}
-  tbody tr{transition:background .12s}
-  tbody tr:hover{background:var(--surf)}
-  tr:last-child td{border-bottom:none}
-  /* ---- 徽标 ---- */
-  .badge{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:600;letter-spacing:-.004em;white-space:nowrap;border:1px solid transparent}
-  .badge.new{background:var(--new-soft);color:var(--new);border-color:var(--new-line)}
-  .badge.old{background:var(--old-soft);color:var(--sub);border-color:var(--old-line)}
-  .badge.listen{background:var(--blue-soft);color:var(--blue);border-color:var(--blue-line)}
-  .badge.warn{background:var(--warn-soft);color:var(--warn);border-color:var(--warn-line)}
-  /* ---- 内容块 ---- */
-  .hint{color:var(--sub);font-size:12.5px;line-height:1.65}
-  .hint b{color:var(--t);font-weight:600}
-  .info-card{background:var(--blue-soft);border:1px solid var(--blue-line);border-radius:var(--rc);
-    padding:10px 14px;font-size:12.5px;color:var(--pri-d);line-height:1.65;margin-bottom:14px}
-  .empty{color:var(--ter);text-align:center;padding:44px;font-size:13px}
-  .loading{color:var(--sub);padding:12px;font-size:13px}
-  .loading::after{content:'';animation:dots 1.2s steps(4) infinite}
-  @keyframes dots{0%{content:''}25%{content:'.'}50%{content:'..'}75%{content:'...'}}
-  .course-block{background:var(--card);border:1px solid var(--bd);border-radius:var(--r);margin-bottom:14px;overflow:hidden;box-shadow:var(--sh);transition:box-shadow .18s}
-  .course-block:hover{box-shadow:var(--sh-h)}
-  .course-head{padding:12px 16px;background:var(--surf);border-bottom:1px solid var(--sep);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
-  .course-head .t{font-weight:600;font-size:13.5px;letter-spacing:-.01em}
-  .course-head .m{color:var(--sub);font-size:12px}
-  .opts div{padding:1.5px 0}
-  .opts .ok{color:var(--new);font-weight:600}
-  .ans{font-weight:700;color:var(--ok);white-space:pre-wrap;word-break:break-word;letter-spacing:0}
-  .ana{color:var(--sub);max-width:460px;white-space:pre-wrap;font-size:12.5px}
-  /* 扫描提取结果表改用【固定列宽】。
-     自动布局会被超长内容带偏 —— 实测读后续写那门课：题干被撑到 819px、答案只剩 69px、
-     整行高达 5012px（旧版 nowrap 时则相反：答案撑成一条长线、题干挤成一词一行）。 */
-  .qtbl{table-layout:fixed}
-  .qtbl th,.qtbl td{overflow-wrap:anywhere}
-  /* 长内容题（读后续写 / 作文）：整行通栏 + 分节展示，拿到整表宽度，不受 6 列挤压 */
-  .qb .qb-h{font-weight:600;font-size:12.5px;color:var(--sub);margin-bottom:2px}
-  .qb .qb-s{margin-top:10px}
-  .qb .qb-s>b{display:block;font-size:11.5px;color:var(--ter);letter-spacing:.02em;margin-bottom:3px}
-  .qb .qb-note{color:var(--ter);font-size:11.5px;margin-top:4px}
-  .qb .qb-t{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}
-  .qb .qb-ans{color:var(--ok);font-weight:600}
-  .qb .qb-opts div{padding:2px 0;line-height:1.6}
-  .dl{display:flex;gap:6px}
-  .dl button{height:28px;padding:0 11px;font-size:12px;border-radius:7px}
-  code{background:var(--fill);padding:1.5px 6px;border-radius:5px;font-size:12px;font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace}
-  /* ---- 答题路径选择卡（DOM / OCR 两条独立路径） ---- */
-  .path-row{display:flex;gap:10px;flex-wrap:wrap}
-  .path-card{flex:1;min-width:280px;border:1.5px solid var(--bd-strong);border-radius:var(--r);padding:12px 14px;cursor:pointer;
-    background:var(--card);transition:border-color .15s,box-shadow .15s,background .15s;user-select:none}
-  .path-card:hover{border-color:var(--dot)}
-  .path-card.sel{border-color:var(--blue);background:var(--blue-soft);box-shadow:0 0 0 3px rgba(0,122,255,.12)}
-  .pc-head{display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--t)}
-  .pc-head b{font-weight:600;letter-spacing:-.01em}
-  .pc-radio{width:16px;height:16px;border-radius:50%;border:1.5px solid var(--dot);flex:none;transition:border-color .15s,background .15s}
-  .path-card.sel .pc-radio{border-color:var(--blue);background:radial-gradient(circle,var(--blue) 0 42%,var(--card) 48%)}
-  .pc-badge{margin-left:auto;font-size:10.5px;font-weight:600;color:var(--blue);background:var(--blue-soft);border:1px solid var(--blue-line);border-radius:99px;padding:1.5px 8px;flex:none}
-  .pc-badge2{color:var(--sub);background:var(--old-soft);border-color:var(--old-line)}
-  .pc-rows{margin-top:6px;font-size:11.5px;color:var(--sub);line-height:1.7}
-  .pc-rows i{font-style:normal;font-weight:600;margin-right:6px;color:var(--t)}
-  .row-actions{display:flex;gap:6px;align-items:center}
-  .src-link{display:inline-flex;align-items:center;gap:3px;margin-top:5px;padding:3px 10px;background:var(--blue-soft);
-    color:var(--blue);border-radius:7px;font-size:12px;font-weight:500;text-decoration:none;transition:background .15s;border:1px solid var(--blue-line)}
-  .src-link:hover{background:var(--blue-line);text-decoration:none}
-  .chk-wrap{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--t);font-weight:500;cursor:pointer;user-select:none}
-  input[type=checkbox]{width:15px;height:15px;accent-color:var(--blue);cursor:pointer}
-  /* ---- 日志面板（Apple 浅色内嵌块 + 等宽） ---- */
-  .console{background:var(--surf);color:var(--sub);padding:11px 13px;border-radius:var(--rc);font-size:12px;overflow:auto;
-    max-height:220px;white-space:pre-wrap;line-height:1.6;margin:0;border:1px solid var(--bd);
-    font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace;letter-spacing:0}
-  /* ---- 分区：日常维护 / 危险操作（两个缓存按钮语义完全不同，必须强区分） ---- */
-  .zone{border-radius:var(--rc);padding:12px 14px;margin-top:10px}
-  .zone-neutral{background:var(--fill);border:1px solid var(--bd)}
-  .zone-danger{background:var(--ok-soft);border:1px solid var(--ok-line)}
-  .zone-h{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;letter-spacing:-.01em}
-  .zone-neutral .zone-h{color:var(--t)}
-  .zone-danger .zone-h{color:var(--ok)}
-  .zone-p{font-size:12.5px;line-height:1.6;margin-top:4px}
-  .zone-neutral .zone-p{color:var(--sub)}
-  .zone-danger .zone-p{color:var(--ok-text)}
-  .zone-act{margin-top:10px}
-  .tag-danger{display:inline-block;padding:1px 8px;border-radius:99px;font-size:10.5px;font-weight:600;background:var(--ok-soft);color:var(--ok);letter-spacing:0}
-  /* ---- Toast ---- */
-  #toasts{position:fixed;bottom:22px;right:22px;z-index:100;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
-  .toast{background:rgba(29,29,31,.92);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);color:#fff;padding:10px 16px;
-    border-radius:12px;font-size:13px;box-shadow:0 8px 30px rgba(0,0,0,.22);opacity:0;transform:translateY(8px) scale(.98);
-    transition:all .28s cubic-bezier(.32,.72,0,1);max-width:420px;line-height:1.45;border:.5px solid rgba(255,255,255,.12)}
-  .toast.show{opacity:1;transform:none}
-  .toast.ok{background:rgba(36,138,61,.95)}
-  .toast.err{background:rgba(255,59,48,.95)}
-  /* ---- 弹窗 ---- */
-  .modal-mask{position:fixed;inset:0;background:rgba(0,0,0,.32);z-index:90;display:flex;align-items:center;justify-content:center;
-    backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);animation:fadein .18s}
-  .modal{background:var(--card);border-radius:16px;width:min(560px,92vw);max-height:86vh;overflow:auto;
-    box-shadow:0 30px 80px rgba(0,0,0,.28);animation:pop .28s cubic-bezier(.32,.72,0,1)}
-  @keyframes pop{from{opacity:0;transform:scale(.96) translateY(12px)}to{opacity:1;transform:none}}
-  .modal-head{display:flex;justify-content:space-between;align-items:center;padding:16px 20px 12px;border-bottom:1px solid var(--sep)}
-  .modal-head b{font-size:15px;font-weight:600;letter-spacing:-.012em}
-  .modal-body{padding:16px 20px 20px}
-  .key-row{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--bd);border-radius:var(--rb);
-    margin-bottom:6px;font-size:13px;background:var(--surf);transition:border-color .15s}
-  .key-row:hover{border-color:var(--bd-strong)}
-  .key-row code{flex:1;font-size:12.5px}
-  .key-row .del{margin-left:auto}
-  /* ---- OCR 拖拽区 ---- */
-  .ocr-drop{border:1.5px dashed var(--dot);border-radius:var(--rc);padding:20px;text-align:center;cursor:pointer;
-    background:var(--surf);transition:border-color .18s,background .18s,box-shadow .18s;margin-top:8px}
-  .ocr-drop:hover{border-color:var(--blue);background:var(--blue-soft)}
-  .ocr-drop.drag{border-color:var(--blue);background:var(--blue-soft);box-shadow:0 0 0 4px rgba(0,122,255,.10)}
-  .ocr-preview{max-width:300px;max-height:240px;border-radius:var(--rc);display:none;margin-top:8px;box-shadow:var(--sh-h)}
-  .form-row{display:flex;gap:8px;margin-top:12px}
-  .form-row input{flex:1;min-width:0}
-  .divider{height:1px;background:var(--sep);margin:16px -20px 0}
-  ::-webkit-scrollbar{width:8px;height:8px}
-  ::-webkit-scrollbar-thumb{background:var(--sb);border-radius:99px;border:2px solid transparent;background-clip:content-box}
-  ::-webkit-scrollbar-thumb:hover{background:var(--sb-h);border:2px solid transparent;background-clip:content-box}
-  ::-webkit-scrollbar-track{background:transparent}
+/* ═══════════════════════════════════════════════════════════════════════
+   设计基准
+   ─────────────────────────────────────────────────────────────────────
+   版式沿用 macOS 设置面板：左侧列表导航，右侧分组卡片，内容列最大 760px 居中。
+   中性灰阶承担层次，强调色只有一种（系统蓝），语义色只用于「成功/失败/警告」。
+   不使用渐变、发光、纹理、装饰性图形。
+   ═══════════════════════════════════════════════════════════════════════ */
+
+:root{
+  /* 英文走 Segoe UI Variable（Win11 自带），中文逐字符回退到 Noto Sans SC 变量字体
+     —— 后者字重 100~900 齐全，中间字重能真实命中，不会被合成加粗糊掉。 */
+  --font: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text",
+          "Segoe UI", "Noto Sans SC", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  --mono: "SF Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
+
+  --r-card: 11px;
+  --r-ctl: 6px;
+
+  --ease: cubic-bezier(.32,.72,0,1);
+  --dur: .18s;
+}
+
+/* 浅色 —— 苹果的那套高级感主要来自这里：页面淡灰、卡片纯白、文字近黑、灰阶退让 */
+html[data-theme="light"]{
+  --bg: #F5F5F7;
+  --sidebar: #EFEFF2;
+  --card: #FFFFFF;
+  --card-2: #F5F5F7;
+  --card-3: #EAEAEE;
+  --label: #1D1D1F;
+  --label-2: #6E6E73;
+  --label-3: #86868B;
+  --sep: rgba(0,0,0,.07);
+  --sep-2: rgba(0,0,0,.11);
+  --accent: #0071E3;
+  --accent-soft: rgba(0,113,227,.10);
+  --green: #12874A;
+  --red: #C8102E;
+  --orange: #A65B00;
+  --fill: rgba(0,0,0,.05);
+  --hairline: 0 0 0 .5px rgba(0,0,0,.06), 0 1px 1.5px rgba(0,0,0,.035);
+  --shadow-pop: 0 18px 50px rgba(0,0,0,.14), 0 0 0 .5px rgba(0,0,0,.08);
+}
+
+/* 深色 —— 纯黑底 + 深灰卡片，苹果深色模式的做法；灰底会显脏 */
+html[data-theme="dark"]{
+  --bg: #000000;
+  --sidebar: #17171A;
+  --card: #1C1C1E;
+  --card-2: #2A2A2D;
+  --card-3: #353538;
+  --label: #F5F5F7;
+  --label-2: #A1A1A6;
+  --label-3: #86868B;
+  --sep: rgba(255,255,255,.10);
+  --sep-2: rgba(255,255,255,.16);
+  --accent: #0A84FF;
+  --accent-soft: rgba(10,132,255,.16);
+  --green: #30D158;
+  --red: #FF453A;
+  --orange: #FF9F0A;
+  --fill: rgba(255,255,255,.07);
+  --hairline: 0 0 0 .5px rgba(255,255,255,.07);
+  --shadow-pop: 0 18px 50px rgba(0,0,0,.6), 0 0 0 .5px rgba(255,255,255,.10);
+}
+
+*{ box-sizing:border-box; }
+html,body{ height:100%; }
+body{
+  margin:0;
+  font-family: var(--font);
+  font-size:13px;
+  line-height:1.46;
+  letter-spacing:-.002em;
+  color: var(--label);
+  background: var(--bg);
+  overflow:hidden;
+  user-select:none;
+  cursor:default;
+}
+button,input,textarea,select{ font:inherit; color:inherit; }
+button{ cursor:default; }
+:focus{ outline:none; }
+:focus-visible{ outline:3px solid var(--accent-soft); outline-offset:1px; }
+::selection{ background: var(--accent-soft); }
+
+::-webkit-scrollbar{ width:11px; height:11px; }
+::-webkit-scrollbar-track{ background:transparent; }
+::-webkit-scrollbar-thumb{
+  background: rgba(120,120,128,.38);
+  border:3px solid transparent;
+  border-radius:8px;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover{ background: rgba(120,120,128,.55); background-clip:content-box; }
+
+/* ── 外壳 ──────────────────────────────────────────────────────────── */
+.app{
+  display:grid;
+  grid-template-columns: 208px minmax(0,1fr);
+  height:100vh;
+}
+
+/* 侧栏 */
+.sidebar{
+  background: var(--sidebar);
+  border-right:1px solid var(--sep);
+  display:flex;
+  flex-direction:column;
+  padding:14px 10px 10px;
+  min-width:0;
+}
+.brand{
+  display:flex; align-items:center; gap:9px;
+  padding:0 8px 16px;
+  min-width:0;
+}
+.brand-mark{
+  width:26px; height:26px; flex:none;
+  border-radius:6.5px;
+  background: var(--label);
+  color: var(--bg);
+  display:grid; place-items:center;
+}
+.brand-mark svg{ width:15px; height:15px; }
+.brand-text{ min-width:0; }
+.brand-name{ font-size:12.5px; font-weight:530; letter-spacing:-.01em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.brand-ver{ font-size:10.5px; color:var(--label-3); font-variant-numeric:tabular-nums; }
+
+.nav{ display:flex; flex-direction:column; gap:2px; }
+.nav-item{
+  display:flex; align-items:center; gap:9px;
+  height:30px; padding:0 9px;
+  border:0; border-radius:var(--r-ctl);
+  background:transparent;
+  font-size:13px;
+  color:var(--label);
+  text-align:left;
+  transition: background var(--dur) var(--ease);
+  width:100%;
+}
+.nav-item svg{ width:16px; height:16px; flex:none; opacity:.72; }
+.nav-item:hover{ background: var(--fill); }
+.nav-item.is-on{ background: var(--fill); color: var(--label); font-weight:500; }
+.nav-item.is-on svg{ color: var(--accent); opacity:1; }
+
+.sidebar-foot{ margin-top:auto; padding:10px 8px 2px; }
+.conn{
+  display:flex; align-items:center; gap:7px;
+  font-size:11.5px; color:var(--label-2);
+  line-height:1.3;
+}
+.conn-dot{
+  width:7px; height:7px; border-radius:50%;
+  background: var(--label-3);
+  flex:none;
+}
+.conn-dot.ok{ background: var(--green); }
+.conn-dot.warn{ background: var(--orange); }
+.conn-dot.bad{ background: var(--red); }
+
+/* 主区 */
+.main{ display:flex; flex-direction:column; min-width:0; overflow:hidden; }
+.content{
+  flex:1; min-height:0;
+  overflow-y:auto; overflow-x:hidden;
+  padding: 30px 32px 56px;
+}
+.column{ max-width: 760px; margin:0 auto; }
+.column.is-wide{ max-width: 980px; }
+
+/* 页头 */
+.page-head{
+  display:flex; align-items:flex-start; gap:16px;
+  margin-bottom:22px;
+}
+.page-head-main{ flex:1; min-width:0; }
+h1{
+  font-size:27px; line-height:1.18;
+  font-weight:640; letter-spacing:-.014em;
+  margin:0;
+}
+.page-sub{
+  margin:5px 0 0;
+  font-size:12.5px; color:var(--label-2);
+}
+.page-actions{ display:flex; align-items:center; gap:8px; padding-top:4px; flex:none; }
+
+/* ── 分组卡片 ──────────────────────────────────────────────────────── */
+.group{ margin-bottom:26px; }
+.group-head{
+  display:flex; align-items:baseline; gap:8px;
+  margin:0 10px 7px;
+}
+.group-title{ font-size:12px; font-weight:530; color:var(--label-2); letter-spacing:.005em; }
+.group-note{ font-size:11.5px; color:var(--label-3); margin-left:auto; }
+
+.card{
+  background: var(--card);
+  border-radius: var(--r-card);
+  box-shadow: var(--hairline);
+  overflow:hidden;
+}
+.card + .card{ margin-top:10px; }
+
+.row{
+  display:flex; align-items:center; gap:12px;
+  min-height:44px;
+  padding:9px 16px;
+  border-top:1px solid var(--sep);
+  min-width:0;
+}
+.row:first-child{ border-top:0; }
+.row.stack{ flex-direction:column; align-items:stretch; gap:8px; }
+.row-main{ flex:1; min-width:0; }
+.row-title{ font-size:13px; }
+.row-desc{ font-size:12px; color:var(--label-2); margin-top:3px; line-height:1.42; }
+.row-desc.is-warn{ color:var(--orange); }
+.row-desc.is-bad{ color:var(--red); }
+.row-value{
+  font-size:12.5px; color:var(--label-2);
+  max-width:54%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  text-align:right;
+}
+.row-value.is-mono{ font-family:var(--mono); font-size:11.5px; }
+.row-foot{
+  padding:11px 16px;
+  border-top:1px solid var(--sep);
+  display:flex; align-items:center; gap:8px;
+  background: var(--card);
+}
+.row-foot .hint{ font-size:11.5px; color:var(--label-3); margin-right:auto; }
+
+/* ── 按钮 ──────────────────────────────────────────────────────────── */
+.btn{
+  display:inline-flex; align-items:center; justify-content:center; gap:5px;
+  height:29px; padding:0 12px;
+  border-radius:var(--r-ctl);
+  border:1px solid var(--sep-2);
+  background: var(--card);
+  color: var(--label);
+  font-size:12.5px;
+  white-space:nowrap;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), opacity var(--dur) var(--ease);
+}
+.btn:hover{ background: var(--card-2); }
+.btn:active{ background: var(--card-3); }
+.btn:disabled{ opacity:.4; }
+.btn-primary{
+  background: var(--accent);
+  border-color: transparent;
+  color:#fff;
+  font-weight:500;
+}
+.btn-primary:hover{ background: var(--accent); filter:brightness(1.08); }
+.btn-primary:active{ filter:brightness(.94); }
+.btn-quiet{ background:transparent; border-color:transparent; color:var(--accent); }
+.btn-quiet:hover{ background: var(--accent-soft); }
+.btn-danger{ color: var(--red); }
+.btn-danger:hover{ background: rgba(255,59,48,.08); }
+.btn-lg{ height:33px; padding:0 16px; font-size:13px; }
+.btn-sm{ height:24px; padding:0 9px; font-size:11.5px; }
+.btn-icon{ width:26px; height:26px; padding:0; border-color:transparent; background:transparent; }
+.btn-icon:hover{ background: var(--fill); }
+
+/* ── 分段控件 ──────────────────────────────────────────────────────── */
+/* 分段控件：苹果的底部是淡灰凹槽，滑块纯白浮起 */
+.seg{
+  display:inline-flex; padding:2px; gap:2px;
+  background: rgba(120,120,128,.14);
+  border-radius: var(--r-ctl);
+}
+.seg button{
+  height:23px; padding:0 11px;
+  border:0; border-radius:5px;
+  background:transparent;
+  font-size:12px; color:var(--label);
+  transition: background var(--dur) var(--ease);
+  white-space:nowrap;
+}
+.seg button.is-on{
+  background: var(--card);
+  box-shadow: 0 1px 2.5px rgba(0,0,0,.10), 0 0 0 .5px rgba(0,0,0,.04);
+  font-weight:500;
+}
+
+/* ── 开关 ──────────────────────────────────────────────────────────── */
+.switch{ position:relative; display:inline-block; width:38px; height:22px; flex:none; }
+.switch input{ position:absolute; opacity:0; width:100%; height:100%; margin:0; }
+.switch span{
+  position:absolute; inset:0;
+  background: var(--fill);
+  border-radius:11px;
+  transition: background var(--dur) var(--ease);
+}
+.switch span::after{
+  content:""; position:absolute;
+  top:2px; left:2px;
+  width:18px; height:18px;
+  border-radius:50%;
+  background:#fff;
+  box-shadow: 0 1px 3px rgba(0,0,0,.22);
+  transition: transform var(--dur) var(--ease);
+}
+.switch input:checked + span{ background: #34C759; }
+.switch input:checked + span::after{ transform: translateX(16px); }
+
+/* ── 复选 ──────────────────────────────────────────────────────────── */
+.check{
+  appearance:none; margin:0;
+  width:14px; height:14px; flex:none;
+  border-radius:3.5px;
+  border:1px solid var(--sep-2);
+  background: var(--card);
+  display:inline-grid; place-items:center;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.check::after{
+  content:"";
+  width:7px; height:3.5px;
+  border-left:1.6px solid #fff;
+  border-bottom:1.6px solid #fff;
+  transform: rotate(-45deg) scale(0);
+  margin-top:-1.5px;
+  transition: transform .12s var(--ease);
+}
+.check:checked{ background: var(--accent); border-color: var(--accent); }
+.check:checked::after{ transform: rotate(-45deg) scale(1); }
+.check:indeterminate{ background: var(--accent); border-color: var(--accent); }
+.check:indeterminate::after{
+  width:7px; height:0;
+  border-bottom:1.6px solid #fff;
+  border-left:0;
+  transform:none; margin-top:0;
+}
+
+/* ── 输入 ──────────────────────────────────────────────────────────── */
+.input, .textarea{
+  width:100%;
+  border:1px solid var(--sep-2);
+  border-radius:6px;
+  background: var(--card);
+  color: var(--label);
+  font-size:12.5px;
+  padding:6px 8px;
+  min-height:28px;
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+  user-select:text;
+}
+.input{ height:28px; }
+.textarea{ resize:vertical; line-height:1.6; min-height:132px; }
+.input::placeholder, .textarea::placeholder{ color:var(--label-3); }
+.input:focus, .textarea:focus{
+  outline:none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.input.is-mono{ font-family:var(--mono); font-size:11.5px; }
+.input-sm{ height:25px; font-size:12px; }
+
+/* ── 状态文本 ──────────────────────────────────────────────────────── */
+.tag{
+  display:inline-flex; align-items:center; gap:4px;
+  font-size:11.5px; color:var(--label-2);
+  white-space:nowrap;
+}
+.tag.is-ok{ color: var(--green); }
+.tag.is-bad{ color: var(--red); }
+.tag.is-warn{ color: var(--orange); }
+.dot{ width:6px; height:6px; border-radius:50%; background:currentColor; flex:none; }
+
+/* ── 指标 ──────────────────────────────────────────────────────────── */
+.metrics{ display:grid; grid-template-columns:repeat(4,1fr); }
+.metric{
+  padding:14px 16px 15px;
+  border-left:1px solid var(--sep);
+}
+.metric:first-child{ border-left:0; }
+.metric-k{ font-size:11.5px; color:var(--label-2); }
+.metric-v{
+  font-size:23px; font-weight:600; letter-spacing:-.02em;
+  font-variant-numeric:tabular-nums;
+  line-height:1.3;
+  margin-top:1px;
+}
+.metric-sub{ font-size:11px; color:var(--label-3); margin-top:1px; }
+
+/* ── 日志 ──────────────────────────────────────────────────────────── */
+.log{
+  font-family: var(--mono);
+  font-size:11px;
+  line-height:1.65;
+  padding:9px 14px 11px;
+  max-height:214px;
+  overflow-y:auto;
+  user-select:text;
+  color: var(--label-2);
+}
+.log-line{ display:flex; align-items:flex-start; gap:8px; }
+.log-line .t{ color:var(--label-3); flex:none; font-variant-numeric:tabular-nums; }
+.log-line .s{ width:5px; height:5px; border-radius:50%; background:var(--label-3); flex:none; margin-top:6px; opacity:.45; }
+.log-line .s.ok{ background: var(--green); opacity:1; }
+.log-line .s.bad{ background: var(--red); opacity:1; }
+.log-line .s.warn{ background: var(--orange); opacity:1; }
+.log-line .m{ flex:1; min-width:0; white-space:pre-wrap; word-break:break-word; }
+.log-empty{ color:var(--label-3); font-family:var(--font); font-size:12px; padding:3px 0 4px; }
+
+/* ── 列表（对答案结果） ────────────────────────────────────────────── */
+.ans-row{
+  display:flex; gap:12px;
+  padding:11px 16px;
+  border-top:1px solid var(--sep);
+  min-width:0;
+}
+.ans-row:first-child{ border-top:0; }
+.ans-no{
+  font-size:11.5px; color:var(--label-3);
+  width:22px; flex:none;
+  font-variant-numeric:tabular-nums;
+  padding-top:1px;
+  text-align:right;
+}
+.ans-body{ flex:1; min-width:0; }
+.ans-q{
+  font-size:13px;
+  line-height:1.42;
+  word-break:break-word;
+  user-select:text;
+}
+.ans-meta{
+  display:flex; align-items:center; gap:8px;
+  margin-top:4px;
+  font-size:11.5px; color:var(--label-3);
+  min-width:0;
+}
+.ans-meta .src{
+  font-family:var(--mono); font-size:10.5px;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.ans-text{
+  font-size:12.5px; color:var(--label-2);
+  margin-top:5px; line-height:1.5;
+  word-break:break-word;
+  white-space:pre-wrap;
+  user-select:text;
+}
+.ans-key{
+  flex:none; width:54px;
+  display:flex; flex-direction:column; align-items:flex-end; gap:2px;
+  padding-top:1px;
+}
+.ans-letter{
+  font-size:19px; font-weight:600;
+  letter-spacing:.02em;
+  font-variant-numeric:tabular-nums;
+  color: var(--accent);
+  line-height:1.15;
+}
+.ans-letter.is-miss{ color: var(--label-3); font-weight:400; font-size:15px; }
+.ans-conf{ font-size:10.5px; color:var(--label-3); }
+
+/* ── 课程表 ────────────────────────────────────────────────────────── */
+.table{ width:100%; border-collapse:collapse; table-layout:fixed; }
+.table th{
+  text-align:left;
+  font-size:11.5px; font-weight:500; color:var(--label-2);
+  padding:8px 10px;
+  border-bottom:1px solid var(--sep);
+  white-space:nowrap;
+}
+.table td{
+  padding:9px 10px;
+  border-bottom:1px solid var(--sep);
+  font-size:12.5px;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  vertical-align:middle;
+}
+.table tr:last-child td{ border-bottom:0; }
+.table tbody tr:hover{ background: var(--card-2); }
+.table .c-check{ width:34px; padding-left:16px; }
+.table .c-num{ width:62px; text-align:right; font-variant-numeric:tabular-nums; color:var(--label-2); }
+.table .c-size{ width:74px; text-align:right; font-variant-numeric:tabular-nums; color:var(--label-2); }
+.table .c-time{ width:104px; color:var(--label-2); font-variant-numeric:tabular-nums; }
+.table .c-state{ width:78px; }
+.cell-title{ display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cell-id{ display:block; font-family:var(--mono); font-size:10.5px; color:var(--label-3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+/* 提取结果里的长题 */
+.q-long{ padding:12px 16px; border-top:1px solid var(--sep); }
+.q-long:first-child{ border-top:0; }
+.q-long-h{ display:flex; align-items:center; gap:8px; margin-bottom:7px; }
+.q-long-h .n{ font-size:11.5px; color:var(--label-3); font-variant-numeric:tabular-nums; }
+.q-sec{ margin-top:9px; }
+.q-sec > b{ display:block; font-size:11px; font-weight:500; color:var(--label-2); margin-bottom:3px; }
+.q-text{
+  font-size:12.5px; line-height:1.62;
+  white-space:pre-wrap; word-break:break-word;
+  user-select:text;
+}
+.q-text.is-ans{ color: var(--accent); }
+.opt-list{ display:flex; flex-direction:column; gap:3px; font-size:12.5px; }
+.opt{ display:flex; gap:6px; }
+.opt .k{ color:var(--label-2); flex:none; width:16px; }
+.opt.is-correct .k, .opt.is-correct .v{ color: var(--green); }
+
+/* ── 空状态 ────────────────────────────────────────────────────────── */
+.empty{ padding:34px 20px 36px; text-align:center; }
+.empty-icon{ width:32px; height:32px; margin:0 auto 10px; color:var(--label-3); opacity:.75; }
+.empty-icon svg{ width:32px; height:32px; }
+.empty-t{ font-size:13px; color:var(--label-2); }
+.empty-d{ font-size:12px; color:var(--label-3); margin-top:5px; line-height:1.55; max-width:400px; margin-left:auto; margin-right:auto; }
+.empty-d code{ font-family:var(--mono); font-size:11px; background:var(--card-2); padding:1px 4px; border-radius:4px; }
+
+/* ── 提示条 ────────────────────────────────────────────────────────── */
+.notice{
+  display:flex; gap:9px;
+  padding:10px 12px;
+  border-radius:8px;
+  background: var(--card);
+  box-shadow: var(--hairline);
+  font-size:12px; color:var(--label-2); line-height:1.5;
+  margin-bottom:12px;
+}
+.notice svg{ width:15px; height:15px; flex:none; margin-top:1px; }
+.notice.is-warn{ background: rgba(255,149,0,.10); color: var(--orange); }
+.notice.is-bad{ background: rgba(255,59,48,.09); color: var(--red); }
+
+/* ── Toast ─────────────────────────────────────────────────────────── */
+.toasts{
+  position:fixed; left:50%; bottom:20px; transform:translateX(-50%);
+  display:flex; flex-direction:column-reverse; gap:7px;
+  z-index:300; pointer-events:none;
+  max-width:min(520px, calc(100vw - 48px));
+  width:max-content;
+}
+.toast{
+  display:flex; align-items:flex-start; gap:8px;
+  padding:9px 14px;
+  border-radius:10px;
+  background: rgba(28,28,30,.94);
+  color:#fff;
+  font-size:12.5px; line-height:1.45;
+  box-shadow: 0 8px 26px rgba(0,0,0,.26);
+  backdrop-filter: blur(12px);
+  pointer-events:auto;
+  animation: tin .18s var(--ease) both;
+}
+html[data-theme="dark"] .toast{ background: rgba(58,58,60,.97); }
+.toast.is-out{ animation: tout .16s var(--ease) both; }
+.toast .td{ width:6px; height:6px; border-radius:50%; margin-top:6px; flex:none; background:#8E8E93; }
+.toast.ok .td{ background:#30D158; }
+.toast.err .td{ background:#FF453A; }
+.toast.warn .td{ background:#FF9F0A; }
+.toast .tx{ user-select:text; word-break:break-word; }
+@keyframes tin{ from{opacity:0; transform:translateY(9px);} to{opacity:1; transform:none;} }
+@keyframes tout{ to{opacity:0; transform:translateY(6px);} }
+
+/* ── 下载落点提示 ──────────────────────────────────────────────────── */
+/* 只在下载完成时出现，给「文件到底在哪」和三个能直接点的动作，20 秒后自己消失。 */
+.saved{
+  position:fixed; right:20px; bottom:20px; z-index:310;
+  width:min(352px, calc(100vw - 40px));
+  background:var(--card);
+  border-radius:12px;
+  box-shadow: var(--hairline), 0 12px 34px rgba(0,0,0,.14);
+  padding:13px 14px 12px;
+  animation: tin .18s var(--ease) both;
+}
+.saved-t{ font-size:12px; font-weight:600; color:var(--label); }
+.saved-p{
+  margin-top:4px; font-size:11.5px; line-height:1.5;
+  color:var(--label-2); font-family:var(--mono);
+  word-break:break-all; user-select:text;
+}
+.saved-ops{ display:flex; gap:7px; margin-top:11px; flex-wrap:wrap; }
+
+/* ── 外部内容查看 ──────────────────────────────────────────────────── */
+.src-link{
+  border:0; background:none; padding:0; margin:0;
+  font:inherit; font-size:11.5px; color:var(--accent);
+  cursor:pointer; text-align:left; word-break:break-all;
+}
+.src-link:hover{ text-decoration:underline; }
+.src-frame{ display:block; width:100%; height:min(68vh,600px); border:0; background:#fff; }
+
+/* ── 诊断日志（等宽、可滚、可折叠）─────────────────────────────────── */
+.console{
+  margin:0; padding:11px 14px;
+  font-family:var(--mono); font-size:11px; line-height:1.62;
+  color:var(--label-2);
+  white-space:pre-wrap; word-break:break-word;
+  max-height:190px; overflow:auto;
+  background:var(--fill);
+  border-radius:9px;
+}
+.console:empty::before{ content:"（暂无）"; }
+pre.mc-ans{ max-height:300px; }
+
+/* ── 弹窗 ──────────────────────────────────────────────────────────── */
+.mask{
+  position:fixed; inset:0;
+  background: rgba(0,0,0,.26);
+  display:grid; place-items:center;
+  z-index:200;
+  animation: fin .15s var(--ease) both;
+}
+@keyframes fin{ from{opacity:0;} to{opacity:1;} }
+.modal{
+  width:min(460px, calc(100vw - 56px));
+  max-height:calc(100vh - 80px);
+  display:flex; flex-direction:column;
+  background:var(--card);
+  border-radius:13px;
+  box-shadow: var(--shadow-pop);
+  overflow:hidden;
+  animation: mIn .2s var(--ease) both;
+}
+.modal.is-wide{ width:min(720px, calc(100vw - 56px)); }
+@keyframes mIn{ from{opacity:0; transform:scale(.97);} to{opacity:1; transform:none;} }
+.modal-head{ padding:18px 20px 0; font-size:15px; font-weight:600; letter-spacing:-.01em; }
+.modal-body{ padding:10px 20px 0; font-size:12.5px; color:var(--label-2); line-height:1.6; overflow:auto; user-select:text; }
+.modal-foot{ display:flex; gap:8px; justify-content:flex-end; padding:16px 20px 18px; }
+.pre{
+  font-family:var(--mono); font-size:11.5px; line-height:1.65;
+  white-space:pre-wrap; word-break:break-word;
+  background:var(--card-2); border-radius:8px;
+  padding:10px 12px; max-height:44vh; overflow:auto;
+  margin:0; color:var(--label);
+}
+
+/* ── 加载 ──────────────────────────────────────────────────────────── */
+.loading{ display:inline-flex; align-items:center; gap:7px; color:var(--label-2); font-size:12px; }
+.spinner{ width:12px; height:12px; border-radius:50%; border:1.5px solid var(--sep-2); border-top-color:var(--accent); animation:spin .7s linear infinite; }
+@keyframes spin{ to{ transform:rotate(360deg);} }
+
+/* ── 值对 / 折叠 ───────────────────────────────────────────────────── */
+.kv{ display:flex; gap:10px; font-size:12.5px; padding:2px 0; }
+.kv .k{ color:var(--label-2); flex:none; width:66px; }
+.kv .v{ color:var(--label); min-width:0; word-break:break-word; user-select:text; }
+
+details.more{ margin-top:6px; }
+details.more > summary{ font-size:11.5px; color:var(--accent); width:max-content; list-style:none; }
+details.more > summary::-webkit-details-marker{ display:none; }
+details.more > summary::after{ content:" ▾"; font-size:9px; }
+details.more[open] > summary::after{ content:" ▴"; }
+details.more .body{ margin-top:5px; }
+
 </style>
-<script>
-/* 主题必须在渲染前定好，否则会闪一下白底。存 localStorage（键 txw_theme），未设置则跟随系统。 */
-(function(){
-  try{
-    var t = localStorage.getItem('txw_theme');
-    if(t!=='dark' && t!=='light'){
-      t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
-    }
-    if(t==='dark') document.documentElement.classList.add('dark');
-    window.__txwTheme = t;
-  }catch(e){ window.__txwTheme = 'light'; }
-})();
-</script>
-</head><body>
-<div id="firstRun" class="modal-mask" style="display:none">
-  <div class="modal">
-    <div class="modal-head"><b>使用前须知</b></div>
-    <div class="modal-body">
-      <div class="hint" style="line-height:1.85">
-        仅供<b>个人学习与复习</b>使用，请勿传播答案或用于商业用途；题目版权归天学网及其内容提供方所有。<br>
-        完整说明见右上角「使用须知」。
-      </div>
-      <div class="form-row"><button class="primary" style="flex:1;height:36px" onclick="firstRunDone()">我已知晓，开始使用</button></div>
-    </div>
-  </div>
-</div>
-<header>
-  <div class="logo"><svg viewBox="0 0 100 100" fill="none"><path d="M27 53 L44 70 L76 33" stroke="#fff" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-  <div class="brand">
-    <h1>天学网答案提取<span class="ver" id="appVer" style="display:none"></span></h1>
-    <div class="sub">本地纯算解密 .u3enc · 提取听力/题目答案</div>
-  </div>
-  <div class="head-sp"></div>
-  <div class="seg">
-    <button class="tab active" data-tab="auto" onclick="showTab('auto')">自动回答</button>
-    <button class="tab" data-tab="bank" onclick="showTab('bank')">搜题对答案</button>
-    <button class="tab" data-tab="scan" onclick="showTab('scan')">扫描提取</button>
-    <button class="tab" data-tab="cap" onclick="showTab('cap')">抓包拉题库</button>
-    <button class="tab" data-tab="report" onclick="showTab('report')">作文报告</button>
-  </div>
-  <button class="icon-btn" id="themeBtn" onclick="toggleTheme()" title="切换深色 / 浅色">◐</button>
-  <button onclick="openHelp()">使用须知</button>
-  <button onclick="openKeys()">密钥管理</button>
-</header>
-<main>
-<!-- ============ 自动回答 ============ -->
-<div id="tab-auto" class="tabpane active">
-  <div class="metrics">
-    <div class="metric" id="mMc"><span class="dot"></span>
-      <div><div class="k">接管状态</div><div class="v" id="mMcVal">未运行</div><div class="s" id="mMcSub">启动后可抓取答案</div></div>
-    </div>
-    <div class="metric" id="mClient"><span class="dot"></span>
-      <div><div class="k">客户端连接</div><div class="v" id="mClientVal">检测中</div><div class="s" id="mClientSub">正在检测客户端进程</div></div>
-    </div>
-  </div>
-  <div class="layout-work">
-    <div class="col-main">
-      <div class="card">
-        <div class="ct">选择答题路径<span class="cd">选定后仅显示该路径配置</span></div>
-        <div class="path-row">
-          <div class="path-card sel" id="pathDom" onclick="setPath('dom')">
-            <div class="pc-head"><span class="pc-radio"></span><b>DOM 直连自动回答</b><span class="pc-badge">推荐 · 支持单词PK</span></div>
-            <div class="pc-rows"><div>须由本工具启动客户端；无识别误差、免选窗口</div></div>
-          </div>
-          <div class="path-card" id="pathOcr" onclick="setPath('ocr')">
-            <div class="pc-head"><span class="pc-radio"></span><b>屏幕视觉 OCR 自动回答</b><span class="pc-badge pc-badge2">兼容降级 · 不支持PK</span></div>
-            <div class="pc-rows"><div>客户端正常启动即可；需选窗口并保持前台</div></div>
-          </div>
-        </div>
-      </div>
+</head>
+<body>
 
-      <div class="card">
-        <div class="ct">启动与运行<span class="cd">启动方式随所选路径略有不同</span></div>
-        <div id="pathDomPanel">
-          <div class="toolbar">
-            <button class="primary" onclick="autoLaunch()">启动客户端（调试模式）</button>
-            <button onclick="pickClientDir()">选择位置…</button>
-            <span class="cd">先完全退出客户端</span>
-            <label style="margin-left:6px">轮询间隔</label>
-            <input id="autoIntervalDom" type="number" min="1" max="600" step="0.5" style="width:76px" value="1.5">
-            <span class="cd">秒</span>
-          </div>
-        </div>
-        <div id="pathOcrPanel" style="display:none">
-          <div class="toolbar">
-            <label>目标窗口</label>
-            <select id="autoWin" style="min-width:240px"></select>
-            <button onclick="autoRefresh()">刷新窗口</button>
-            <button onclick="autoLaunch()">启动客户端</button>
-            <button onclick="pickClientDir()">选择位置…</button>
-          </div>
-          <div class="toolbar">
-            <label>轮询间隔</label>
-            <input id="autoIntervalOcr" type="number" min="5" max="600" step="1" style="width:76px" value="20">
-            <span class="cd">秒</span>
-            <label style="margin-left:6px">最低置信度</label>
-            <select id="minConf" style="width:230px">
-              <option value="high">高（仅题干+选项双命中才点）</option>
-              <option value="mid" selected>中（高置信 + 中置信，推荐）</option>
-              <option value="low">低（全部都点，含未命中与兜底匹配）</option>
-            </select>
-            <span class="cd">只有置信度 ≥ 所选档位的匹配才会被自动点击</span>
-          </div>
-        </div>
-        <div class="toolbar" style="margin-top:14px;border-top:1px solid var(--sep);padding-top:14px">
-          <button class="primary" id="autoStartBtn" onclick="autoStart()">开始自动回答</button>
-          <button id="autoStopBtn" onclick="autoStop()" disabled>停止</button>
-          <span id="autoStat" class="cd"></span>
-        </div>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6 3.5h8.5L19 8v12.5H6z"/><path d="M14 3.5V8h4.5"/><path d="m9.2 13.6 1.9 1.9 3.6-3.8"/>
+        </svg>
       </div>
+      <div class="brand-text">
+        <div class="brand-name">天学网答案提取</div>
+        <div class="brand-ver" id="appVer">—</div>
+      </div>
+    </div>
 
-      <div class="card">
-        <div class="ct">无痕下载接管<span class="cd">抓题库答案 · 点「开始自动回答」会自动启动</span></div>
-        <div class="toolbar">
-          <button class="primary" onclick="mcStart()">启动接管</button>
-          <button onclick="mcStop()">停止</button>
-          <button onclick="mcRefresh()">刷新</button>
-          <span id="mcStatus" class="cd"></span>
-        </div>
-        <div class="zone zone-neutral">
-          <div class="zone-h">客户端课程缓存 · 日常维护</div>
-          <div class="zone-p">清客户端的课程缓存，重开课程会自动重下</div>
-          <div class="zone-act"><button onclick="mcCache()">清理课程缓存</button></div>
-        </div>
-        <div class="zone zone-neutral">
-          <div class="zone-h">下载的安装包 · 清理</div>
-          <div class="zone-p">安装完成后的客户端安装包（约 250 MB）可手动删除，释放空间</div>
-          <div class="zone-act"><button onclick="clearInstaller()">清理安装包</button></div>
-        </div>
-        <div class="zone zone-danger">
-          <div class="zone-h">答案题库（本工具）· 数据管理<span class="tag-danger">不可恢复</span></div>
-          <div class="zone-p">清本工具的答案库，清空后不可恢复</div>
-          <div class="zone-act"><button class="danger" onclick="mcClear()">清空答案缓存</button></div>
-        </div>
+    <nav class="nav" id="nav">
+      <button class="nav-item is-on" data-page="answers">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h8.5L19 8v12.5H6z"/><path d="M14 3.5V8h4.5"/><path d="m9.2 13.6 1.9 1.9 3.6-3.8"/></svg>
+        <span>对答案</span>
+      </button>
+      <button class="nav-item" data-page="auto">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M10 8.6l5 3.4-5 3.4z"/></svg>
+        <span>自动作答</span>
+      </button>
+      <button class="nav-item" data-page="library">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="5" height="16" rx="1.2"/><rect x="10.5" y="4" width="5" height="16" rx="1.2"/><path d="M17.6 6.2l2.6 13"/></svg>
+        <span>课程库</span>
+      </button>
+      <button class="nav-item" data-page="report">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3.5h13v17h-13z"/><path d="M8.5 8h7M8.5 11.5h7M8.5 15h4"/></svg>
+        <span>作文报告</span>
+      </button>
+      <button class="nav-item" data-page="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6L18 18M18 6l-1.4 1.4M7.4 16.6L6 18"/></svg>
+        <span>设置</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="conn">
+        <span class="conn-dot" id="connDot"></span>
+        <span id="connText">正在检测客户端…</span>
       </div>
     </div>
-    <aside class="col-side">
-      <div class="card">
-        <div class="ct">运行日志</div>
-        <pre id="autoLog" class="console">(未开始)</pre>
-      </div>
-      <div class="card">
-        <div class="ct">最近识别到的屏幕文字<span class="cd">供核对</span></div>
-        <div id="autoPreview" class="cd" style="white-space:pre-wrap"></div>
-      </div>
-      <div class="card">
-        <div class="ct">接管日志</div>
-        <pre id="mcLog" class="console">(日志为空，先启动)</pre>
-      </div>
-      <div class="card">
-        <div class="ct">抓到的答案<span class="cd">缓存题库</span></div>
-        <pre id="mcAnswers" class="console">(暂无答案；下载课程后自动生成)</pre>
-      </div>
-    </aside>
-  </div>
+  </aside>
+
+  <main class="main">
+    <div class="content" id="content"></div>
+  </main>
 </div>
-<!-- ============ 搜题对答案 ============ -->
-<div id="tab-bank" class="tabpane">
-  <div class="layout-task">
-    <div class="card">
-      <div class="ct">导入长图自动识别</div>
-      <div class="toolbar">
-        <button onclick="ocrSelect()">选择图片</button>
-        <button class="primary" id="ocrRunBtn" onclick="ocrRun()" disabled>识别并填入</button>
-        <span id="ocrStatus" class="cd"></span>
-      </div>
-      <div id="ocrDrop" class="ocr-drop" onclick="if(!ocrBase64)ocrSelect()" ondragover="ocrDragOver(event)" ondragleave="ocrDragLeave(event)" ondrop="ocrDrop(event)">
-        <input type="file" id="ocrFile" accept="image/*" onchange="ocrOnChange(event)" style="display:none">
-        <div id="ocrHint" class="hint">点击此处或拖入试卷长图</div>
-        <img id="ocrPreview" class="ocr-preview" alt="">
-      </div>
-    </div>
-    <div class="card">
-      <div class="ct">试卷文本<span class="cd" id="bankCountBadge">题库 -</span></div>
-      <textarea id="bankPaper" style="height:200px" placeholder="把试卷文本粘贴进来，例如：
-1. What are the two speakers talking about?
-A. Real laws.
-B. The latest physics.
-C. The school security."></textarea>
-      <div class="toolbar" style="margin-top:12px">
-        <button class="primary" onclick="bankMatch()">匹配对答案</button>
-        <button onclick="bankRebuild()">重建索引</button>
-        <span id="bankStatus" class="cd"></span>
-      </div>
-    </div>
-    <div id="bankResult"></div>
-  </div>
-</div>
-<!-- ============ 扫描提取 ============ -->
-<div id="tab-scan" class="tabpane">
-  <div class="metrics">
-    <div class="metric"><span class="dot on"></span>
-      <div><div class="k">课程总数</div><div class="v" id="mCourseVal">-</div><div class="s" id="mCourseSub">扫描资源目录得到</div></div>
-    </div>
-    <div class="metric"><span class="dot"></span>
-      <div><div class="k">可解密</div><div class="v" id="mDecVal">-</div><div class="s">含答案、可直接提取</div></div>
-    </div>
-  </div>
-  <div class="layout-task">
-    <div class="card">
-      <div class="ct">资源目录</div>
-      <div class="toolbar">
-        <input id="dir" type="text" placeholder="D:\Up366StudentFiles\resources">
-        <button class="primary" onclick="doScan()">扫描</button>
-        <button onclick="setBaseline()">设为基线</button>
-        <button onclick="extractSelected()">提取选中</button>
-      </div>
-      <div class="toolbar">
-        <label class="chk-wrap"><input type="checkbox" id="pollChk" onchange="togglePoll(this)"> 自动轮询</label>
-        <select id="pollInt" onchange="if(window.pollEnabled)togglePoll(document.getElementById('pollChk'))">
-          <option value="5000">每 5 秒</option><option value="10000" selected>每 10 秒</option><option value="20000">每 20 秒</option><option value="30000">每 30 秒</option>
-        </select>
-        <span id="pollStat" class="cd"></span>
-        <span style="flex:1"></span>
-        <span id="status" class="cd"></span>
-      </div>
-    </div>
-    <div class="card">
-      <div class="ct">导出位置<span class="cd">下载的 JSON / HTML / 作文报告都固定保存到这里</span></div>
-      <div class="toolbar">
-        <input id="expDirInput" type="text" placeholder="（默认）下载 文件夹下的 TxwExtract" onchange="setExpDir(this.value)" onkeydown="if(event.key==='Enter')setExpDir(this.value)">
-        <button onclick="pickExpDir(true)">浏览…</button>
-        <button onclick="setExpDir('')">恢复默认</button>
-        <button onclick="openExpDirNow()">打开文件夹</button>
-      </div>
-      <div class="toolbar">
-        <span id="expDirStat" class="cd">正在读取…</span>
-        <span style="flex:1"></span>
-        <span id="expDirBadge"></span>
-      </div>
-    </div>
-    <div id="courseList"></div>
-    <div id="results" style="margin-top:14px"></div>
-  </div>
-</div>
-<!-- ============ 抓包拉题库 ============ -->
-<div id="tab-cap" class="tabpane">
-  <div class="metrics">
-    <div class="metric" id="mCap"><span class="dot"></span>
-      <div><div class="k">接管状态</div><div class="v" id="mCapVal">未运行</div><div class="s" id="mCapSub">启动后可抓取答案</div></div>
-    </div>
-    <div class="metric" id="mCapAns"><span class="dot on"></span>
-      <div><div class="k">缓存答案</div><div class="v" id="mCapAnsVal">0</div><div class="s">条 · 已并入题库</div></div>
-    </div>
-  </div>
-  <div class="layout-work">
-    <div class="col-main">
-      <div class="card">
-        <div class="ct">抓题库答案<span class="cd">与自动回答页的接管同一功能</span></div>
-        <div class="toolbar">
-          <button class="primary" onclick="capMcStart()">启动接管</button>
-          <button onclick="capMcStop()">停止</button>
-          <button onclick="capMcRefresh()">刷新</button>
-          <span id="capStatus" class="cd"></span>
-        </div>
-        <div class="zone zone-neutral">
-          <div class="zone-h">客户端课程缓存 · 日常维护</div>
-          <div class="zone-p">清客户端的课程缓存，重开课程会自动重下</div>
-          <div class="zone-act"><button onclick="capMcCache()">清理课程缓存</button></div>
-        </div>
-        <div class="zone zone-danger">
-          <div class="zone-h">答案题库（本工具）· 数据管理<span class="tag-danger">不可恢复</span></div>
-          <div class="zone-p">清本工具的答案库，清空后不可恢复</div>
-          <div class="zone-act"><button class="danger" onclick="capMcClear()">清空答案缓存</button></div>
-        </div>
-      </div>
-    </div>
-    <aside class="col-side">
-      <div class="card">
-        <div class="ct">接管日志</div>
-        <pre id="capLog" class="console">(日志为空，先启动)</pre>
-      </div>
-      <div class="card">
-        <div class="ct">抓到的答案<span class="cd">缓存题库</span></div>
-        <pre id="capAnswers" class="console">(暂无答案；下载课程后自动生成)</pre>
-      </div>
-    </aside>
-  </div>
-</div>
-<!-- ============ 作文报告 ============ -->
-<div id="tab-report" class="tabpane">
-  <div class="layout-work">
-    <div class="col-main">
-      <div class="card">
-        <div class="ct">提取作文报告<span class="cd">从客户端里「已打开」的报告页取正文</span></div>
-        <div class="hint" style="line-height:1.85">
-          报告页被<b>马赛克挡住</b>或提示"未解锁"时，正文其实已经在页面里了 —— 本功能只做<b>运行时去遮罩</b>，
-          把报告存成可读的 .txt / .html，<b>不改动客户端任何文件</b>。<br>
-          用法：① 到「自动回答」页点 <b>启动客户端（调试模式）</b>；② 在客户端里打开作文报告；
-          ③ 回到这里点下面按钮。<br>
-          取到的是<b>当前显示的那一次提交</b>；「写作指导 / 范文示例」若是空的，说明该次批改本身没有这部分内容。
-        </div>
-        <div class="toolbar" style="margin-top:12px">
-          <button class="primary" id="reportBtn" onclick="reportExtract()">提取作文报告</button>
-          <span id="reportStatus" class="cd">待提取</span>
-        </div>
-      </div>
-      <div id="reportResult"></div>
-    </div>
-  </div>
-</div>
-</main>
+
 <div id="toasts"></div>
-<div id="keyModal" class="modal-mask" style="display:none" onclick="if(event.target===this)closeKeys()">
-  <div class="modal">
-    <div class="modal-head"><b>密钥管理</b><button class="icon-btn" onclick="closeKeys()">✕</button></div>
-    <div class="modal-body">
-      <div class="hint">解密全程在本地进行。密钥失效时按下面顺序依次尝试（多数情况第一步即可）。</div>
-      <div style="margin:12px 0 6px;font-size:13px;font-weight:600;color:var(--t)">当前密钥（<span id="keyCount">-</span> 个）<span id="keyFmt" class="badge new" style="display:none;margin-left:6px"></span></div>
-      <div id="keyList"></div>
-      <div class="divider"></div>
-      <div class="form-row">
-        <input id="newKey" type="text" placeholder="手动粘贴凭据（形如 XXXXXX…==）">
-        <button onclick="addKey()">添加</button>
-      </div>
-      <div class="form-row">
-        <input id="exePath" type="text" placeholder="客户端主程序路径（留空则自动查找常用位置）">
-      </div>
-      <div class="form-row">
-        <button class="primary" style="flex:1" onclick="discoverKeys()">① 从客户端文件查找</button>
-        <button style="flex:1" onclick="huntKeys()">② 从客户端运行态查找</button>
-      </div>
-      <div class="form-row">
-        <button style="flex:1" onclick="dumpClient()">③ 导出客户端资源</button>
-      </div>
-      <div id="keyMsg" class="hint" style="margin-top:10px"></div>
-    </div>
-  </div>
-</div>
-<div id="helpModal" class="modal-mask" style="display:none" onclick="if(event.target===this)closeHelp()">
-  <div class="modal" style="width:min(680px,92vw)">
-    <div class="modal-head"><b>使用须知</b><button class="icon-btn" onclick="closeHelp()">✕</button></div>
-    <div class="modal-body">
-      <div style="font-weight:600;color:var(--t);margin:0 0 6px;font-size:13.5px">功能说明</div>
-      <ul style="margin:4px 0;padding-left:18px;color:var(--sub);font-size:13px;line-height:1.7">
-        <li><b style="color:var(--t)">自动回答（主打）</b>：两种引擎 —— <b style="color:var(--t)">DOM 直连（推荐）</b>直连客户端页面判题作答，直接读页面内嵌的参考答案、选项顺序被打乱也能命中；题目没内嵌答案时改为查本工具抓到的答案库。<b style="color:var(--t)">屏幕视觉 OCR（兼容）</b>截图识别 + 模拟点击。</li>
-        <li><b style="color:var(--t)">搜题对答案</b>：粘贴试卷文本或导入长图 OCR，本地题库匹配，结果分高 / 中 / 未命中。</li>
-        <li><b style="color:var(--t)">扫描提取</b>：扫客户端数据目录，勾选课程导出 JSON + 可打印 HTML 报告。</li>
-        <li><b style="color:var(--t)">导出位置</b>：下载的 JSON / HTML / 作文报告固定保存到该目录。可在扫描提取页的「导出位置」卡片里直接输入路径、点「浏览…」选择，或点「恢复默认」用回系统下载文件夹下的 <code>TxwExtract</code>。下载完成后右上角会提示实际保存路径，可一键打开所在文件夹。</li>
-        <li><b style="color:var(--t)">抓包拉题库 / 无痕下载接管</b>：同一套接管实现，任选其一；抓到的答案自动并入题库。</li>
-        <li><b style="color:var(--t)">作文报告</b>：客户端里报告页被马赛克挡住（权益为试用型时会出现）也能提取正文 —— 只做运行时去遮罩，导出 .txt / .html，不改动客户端文件。需用调试模式启动客户端并先打开报告页。</li>
-      </ul>
-      <div style="font-weight:600;color:var(--t);margin:14px 0 6px;font-size:13.5px">要做的</div>
-      <ul style="margin:4px 0;padding-left:18px;color:var(--sub);font-size:13px;line-height:1.7">
-        <li>启动时 UAC 弹框点<b style="color:var(--t)">「是」</b>，否则自动点击会被系统拦截。</li>
-        <li>用 <b style="color:var(--t)">DOM 直连</b>前，先完全退出客户端（含托盘），再从页内点「启动客户端」。</li>
-        <li>首次使用按提示<b style="color:var(--t)">自选客户端安装目录</b>（之后自动记住）。</li>
-        <li>抓题库：点「启动接管」后<b style="color:var(--t)">重启客户端</b>，再打开 / 下载课程。</li>
-        <li>出问题时：界面空白 → 装 Microsoft Edge WebView2 运行时后重开；解密失败 → 「密钥管理」按 ① → ② → ③ 依次尝试；客户端报"下载出错" → 点「停止接管」即还原；被杀软拦截 → 添加信任即可。</li>
-      </ul>
-      <div style="font-weight:600;color:var(--t);margin:14px 0 6px;font-size:13.5px">不用做的</div>
-      <ul style="margin:4px 0;padding-left:18px;color:var(--sub);font-size:13px;line-height:1.7">
-        <li>不用改系统代理、不用手动改任何系统设置 —— 程序自动接管，停止 / 关窗自动还原。</li>
-        <li>DOM 直连不用选窗口。</li>
-        <li>不用手动装客户端 —— 检测不到会引导自动下载安装。</li>
-        <li>不用手动清缓存 —— 抓到的答案自动缓存并长期可用。</li>
-        <li>不用担心弄坏客户端 —— 只读取和解密，不改客户端任何文件。</li>
-      </ul>
-      <div class="hint" style="margin-top:14px">仅供个人学习与复习使用，请勿传播答案或用于商业用途。</div>
-    </div>
-  </div>
-</div>
-<!-- 清理安装包 · 确认弹窗 -->
-<div id="clearInstallerModal" class="modal-mask" style="display:none" onclick="if(event.target===this)closeClearInstaller()">
-  <div class="modal" style="width:min(560px,92vw)">
-    <div class="modal-head"><b>清理安装包</b><button class="icon-btn" onclick="closeClearInstaller()">✕</button></div>
-    <div class="modal-body">
-      <div class="hint" style="line-height:1.7">将删除以下已下载的客户端安装包（释放 <b id="ciTotal">0 MB</b>）：</div>
-      <div id="ciList" style="margin:10px 0;max-height:240px;overflow:auto"></div>
-      <div class="form-row">
-        <button onclick="closeClearInstaller()">取消</button>
-        <button class="primary" style="flex:1;height:36px" onclick="doClearInstaller()">确认删除</button>
-      </div>
-    </div>
-  </div>
-</div>
-<script>
-// ================= WebView2 桥接 =================
-// 原版代码通过 fetch('/api/...') 与后端通信；此处把 fetch 替换为 postMessage 请求-响应
-// （WebView2 最标准可靠的通道：JS postMessage → C# WebMessageReceived → 处理 → PostWebMessageAsJson 回传）。
-// 完全异步，不阻塞 UI 线程，无 host object 代理的各种限制。
-let __seq = 0; const __pending = {};
-window.chrome.webview.addEventListener('message', e => {
-  let m = null;
-  try { m = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch(_){ return; }
-  const p = __pending[m.id];
-  if (!p) return;
-  delete __pending[m.id];
-  try { p(JSON.parse(m.data)); } catch(_){ p({ok:false, msg:'后端响应解析失败'}); }
-});
-function __call(path, args, timeoutMs){
-  // 原来这个 Promise 只有 resolve 路径 —— postMessage 发出后若后端没回
-  // （Dispatch 抛异常、路由未登记、消息被丢弃），__pending[id] 永远不被调用，
-  // 调用方 await 到这里就永久挂起，连 catch 都不触发（表现为界面卡在"正在读取…"）。
-  // 现加超时兜底：到点仍未回 → reject 一个带 msg 的结果，让上层兜底分支真正跑到。
-  const ms = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : 8000;
-  return new Promise((resolve, reject) => {
-    const id = ++__seq;
-    let done = false;
-    const timer = setTimeout(() => {
-      if (done) return; done = true;
-      delete __pending[id];
-      reject(new Error('后端无响应（' + path + '，' + ms + 'ms 超时）'));
-    }, ms);
-    __pending[id] = (v) => { if (done) return; done = true; clearTimeout(timer); resolve(v); };
-    try { window.chrome.webview.postMessage(JSON.stringify({id, path, args: args||{}})); }
-    catch(e){ if(!done){ done = true; clearTimeout(timer); delete __pending[id]; resolve({ok:false, msg:'postMessage 失败: '+e.message}); } }
-  });
-}
-const fetch = async (url, opts)=>{
-  opts = opts||{};
-  const q = url.split('?');
-  const path = q[0];
-  const p = new URLSearchParams(q[1]||'');
-  let body = {};
-  if(opts.body){ try{ body = JSON.parse(opts.body); }catch(_){ body = {}; } }
-  let j;
-  try {
-    switch(path){
-      case '/api/defaultdir': j = await __call('/api/defaultdir', {}); break;
-      case '/api/scan': j = await __call('/api/scan', {dir: p.get('dir')||''}); break;
-      case '/api/baseline': j = await __call('/api/baseline', {dir: body.dir||''}); break;
-      case '/api/extract': j = await __call('/api/extract', {dir: body.dir||'', ids: body.ids||[]}); break;
-      case '/api/bank/answer': j = await __call('/api/bank/answer', {dir: body.dir||'', paper: body.paper||''}); break;
-      case '/api/ocr': j = await __call('/api/ocr', {base64: body.base64||''}); break;
-      case '/api/auto/windows': j = await __call('/api/auto/windows', {}); break;
-      case '/api/auto/launch': j = await __call('/api/auto/launch', {}); break;
-      case '/api/auto/launchdom': j = await __call('/api/auto/launchdom', {}); break;
-      case '/api/auto/start': j = await __call('/api/auto/start', {title: body.title||'', proc: body.proc||'', intervalMs: body.intervalMs||20000, minConf: body.minConf||'mid', dir: body.dir||'', engine: body.engine||'ocr'}); break;
-      case '/api/auto/stop': j = await __call('/api/auto/stop', {}); break;
-      case '/api/auto/status': j = await __call('/api/auto/status', {}); break;
-      case '/api/auto/conf':
-        if(opts.method==='POST') j = await __call('/api/auto/conf', {minConf: body.minConf||'mid', intervalMs: parseInt(body.intervalMs,10)||20000, intervalMsDom: parseInt(body.intervalMsDom,10)||1500});
-        else j = await __call('/api/auto/conf', {});
-        break;
-      case '/api/mc/start': j = await __call('/api/mc/start', {}); break;
-      case '/api/mc/stop': j = await __call('/api/mc/stop', {}); break;
-      case '/api/mc/status': j = await __call('/api/mc/status', {}); break;
-      case '/api/mc/list': j = await __call('/api/mc/list', {}); break;
-      case '/api/mc/answers': j = await __call('/api/mc/answers', {}); break;
-      case '/api/mc/cache': j = await __call('/api/mc/cache', {}); break;
-      case '/api/mc/clear': j = await __call('/api/mc/clear', {}); break;
-      case '/api/keys': j = await __call('/api/keys', {}); break;
-      case '/api/keys/add': j = await __call('/api/keys/add', {key: body.key||''}); break;
-      case '/api/keys/del': j = await __call('/api/keys/del', {key: body.key||''}); break;
-      case '/api/keys/discover': j = await __call('/api/keys/discover', {dir: body.dir||'', exe: body.exe||''}); break;
-      case '/api/keys/hunt': j = await __call('/api/keys/hunt', {dir: body.dir||''}); break;
-      case '/api/keys/dumpclient': j = await __call('/api/keys/dumpclient', {}); break;
-      case '/api/client/installerinfo': j = await __call('/api/client/installerinfo', {}); break;
-      case '/api/client/installerclear': j = await __call('/api/client/installerclear', {}); break;
-      case '/api/download/conf': j = await __call('/api/download/conf', {}); break;
-      case '/api/download/last': j = await __call('/api/download/last', {}); break;
-      case '/api/download/open': j = await __call('/api/download/open', {path: body.path||''}); break;
-      case '/api/download/pick': j = await __call('/api/download/pick', {}); break;
-      case '/api/download/set': j = await __call('/api/download/set', {dir: body.dir||''}); break;
-      case '/api/download/opendir': j = await __call('/api/download/opendir', {}); break;
-      case '/api/report/extract': j = await __call('/api/report/extract', {}); break;
-      case '/api/report/open': j = await __call('/api/report/open', {path: body.path||''}); break;
-      case '/api/firstrun': j = await __call('/api/firstrun', opts.method==='POST' ? {done:true} : {}); break;
-      default: j = {ok:false, msg:'未知接口 '+path}; window.__frDefault = path;
-    }
-  } catch(e){
-    j = {ok:false, msg:'后端调用失败: '+(e && e.message ? e.message : e)};
-  }
-  return { json: async ()=>j, text: async ()=>JSON.stringify(j) };
-};
-// 查看题库源文件：弹层内 iframe 展示（原版是另开标签页，WebView2 内改为模态框）
-// 入口无参，值从 data-f 取（原 encodeURIComponent 不编码单引号，含 ' 的文件名会截断 onclick）
-function srcOpen(btn){ const f=(btn&&btn.getAttribute&&btn.getAttribute('data-f'))||''; return openSource(f); }
-async function openSource(f){
-  let j;
-  try { j = await __call('/api/bank/source', {f: f}); }
-  catch(e){ toast('读取源文件失败: '+e.message, 'err'); return; }
-  if(!j || !j.html){ toast('读取源文件失败', 'err'); return; }
-  const mask = document.createElement('div');
-  mask.className = 'modal-mask';
-  mask.style.zIndex = 95;
-  mask.innerHTML = '<div class="modal" style="width:min(920px,94vw)"><div class="modal-head"><b>题库源文件（解密后）</b><button onclick="this.closest(\'.modal-mask\').remove()">关闭</button></div><div class="modal-body" style="padding:0"><iframe style="width:100%;height:70vh;border:none" srcdoc="'+j.html.replace(/"/g,'&quot;')+'"></iframe></div></div>';
-  mask.onclick = (e)=>{ if(e.target===mask) mask.remove(); };
-  document.body.appendChild(mask);
-}
-let curDir='', courses=[];
-let pollTimer=null, pollEnabled=false, pollIntervalMs=10000, lastSnap=new Map(), autoNewIds=new Set();
-async function init(){
-  // 版本徽章：C# 导航前经 ExecuteScript 注入 window.__APP_VER（版本唯一源=csproj），此处只负责渲染
-  const renderVer=()=>{ const v=window.__APP_VER; const el=document.getElementById('appVer'); if(v&&el){ el.textContent='v'+v; el.style.display=''; } };
-  renderVer();
-  const r=await fetch('/api/defaultdir'); const j=await r.json(); document.getElementById('dir').value=j.dir; curDir=j.dir;
-  // 恢复搜题页持久化状态（试卷文本 / 匹配结果），跳转"查看源文件"返回后不丢
-  const sp=localStorage.getItem('txw_bankPaper'); if(sp) document.getElementById('bankPaper').value=sp;
-  const sr=localStorage.getItem('txw_bankResult'); if(sr){ try{ renderBankResult(JSON.parse(sr)); }catch(_){ } }
-  document.getElementById('bankPaper').addEventListener('input', e=>{ try{ localStorage.setItem('txw_bankPaper', e.target.value); }catch(_){ } }); // 输入即存
-  // 地址栏 hash 恢复选项卡（源文件页"返回搜题"即回到此 tab）；默认打开主打功能「自动回答」
-  const h=(location.hash||'').replace('#','');
-  showTab(['scan','bank','auto','cap'].includes(h)?h:'auto', true);
-  initAutoConf();
-  setPath(__autoPath);   // 恢复上次选择的答题路径（只显示该路径组件）
-  probeClient(); setInterval(probeClient, 5000);   // 客户端连接状态（每 5 秒探测一次窗口列表）
-  expDirInit();   // 导出位置常驻卡片：显示当前目录（默认/自定义）
-  doScan();
-  // 原生开屏遮罩由 C# 端 CapturePreview 确认页面真实绘制后自行撤下，页面无需上报
-  setTimeout(checkFirstRun, 300);
-}
-// 首次启动须知（仅一次；确认后写入配置，之后不再弹）
-async function checkFirstRun(){
-  try{
-    const r=await fetch('/api/firstrun'); const j=await r.json();
-    if(j.show){ window.__fr = 'resp:' + JSON.stringify(j); const m=document.getElementById('firstRun'); if(m) m.style.display='flex'; }
-    else { window.__fr = 'resp:' + JSON.stringify(j); }
-  }catch(e){ window.__fr = 'err:' + (e && e.message ? e.message : e); }
-}
-function firstRunDone(){
-  try{ fetch('/api/firstrun',{method:'POST'}); }catch(_){ }
-  const m=document.getElementById('firstRun'); if(m) m.style.display='none';
-}
-// 轮询间隔：界面以秒为单位，config/后端为毫秒。两条路径**各自独立**：
-//   DOM  默认 1.5 秒（一轮毫秒级完成）→ DOM_MIN 1 秒
-//   OCR  默认 20 秒（一轮要截图+识别）→ OCR_MIN 5 秒
-// 旧版两条路径共用后端一个 intervalMs（20 秒），导致 DOM 也要干等 20 秒、点击延迟在 0~20 秒随机浮动。
-const IV_MIN={dom:1,ocr:5}, IV_DEF={dom:2,ocr:20};
-function autoMinSec(){ return engineMode()==='dom' ? IV_MIN.dom : IV_MIN.ocr; }
-function ivInput(){ return document.getElementById(engineMode()==='dom'?'autoIntervalDom':'autoIntervalOcr'); }
-function ivElFor(eng){ return document.getElementById(eng==='dom'?'autoIntervalDom':'autoIntervalOcr'); }
-function ivSecOf(eng){ const el=ivElFor(eng); const v=parseFloat(el&&el.value); return isNaN(v)?IV_DEF[eng]:Math.max(IV_MIN[eng],v); }
-function ivMsOf(eng){ return Math.round(ivSecOf(eng)*1000); }
-function ivSec(){ return ivSecOf(engineMode()==='dom'?'dom':'ocr'); }
-function ivMs(){ return ivSec()*1000; }
-// 保存偏好时必须两条路径都带上（否则会互相覆盖）
-function ivPayload(){
-  const sel=document.getElementById('minConf');
-  return { minConf: (sel&&sel.value)||'mid', intervalMs: ivMsOf('ocr'), intervalMsDom: ivMsOf('dom') };
-}
+<div id="modalRoot"></div>
 
-// 最低置信度：载入已保存偏好 + 改动即保存
-async function initAutoConf(){
-  const sel=document.getElementById('minConf');
-  if(!sel) return;
-  try{
-    const r=await fetch('/api/auto/conf'); const j=await r.json();
-    if(j.ok){
-      if(j.minConf) sel.value=j.minConf;
-      // 两条路径各自恢复：DOM 用 intervalMsDom、OCR 用 intervalMs（旧版只按当前路径填，造成互相污染）
-      const domEl=ivElFor('dom'), ocrEl=ivElFor('ocr');
-      window.__ivBackend={ dom: Math.max(IV_MIN.dom, Math.round((j.intervalMsDom||1500)/1000*10)/10),
-                           ocr: Math.max(IV_MIN.ocr, Math.round((j.intervalMs||20000)/1000)) };
-      if(domEl) domEl.value=String(window.__ivBackend.dom);
-      if(ocrEl) ocrEl.value=String(window.__ivBackend.ocr);
-    }
-  }catch(_){ }
-  try{ const v=localStorage.getItem('txw_minConf'); if(v) sel.value=v; }catch(_){ }
-  sel.addEventListener('change', async ()=>{
-    try{ localStorage.setItem('txw_minConf', sel.value); }catch(_){ }
-    try{ const r=await fetch('/api/auto/conf',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(ivPayload())}); const j=await r.json(); if(j.ok) toast(j.msg,'ok'); }catch(_){ }
-  });
-  // 两条路径的间隔输入框：改动即存本地偏好 + 同步后端；低于路径下限自动修正
-  ['autoIntervalDom','autoIntervalOcr'].forEach(id=>{
-    const iv=document.getElementById(id); if(!iv) return;
-    try{ const v=localStorage.getItem('txw_iv_'+id); if(v) iv.value=v; }catch(_){ }
-    iv.addEventListener('change', ()=>{
-      const eng=id==='autoIntervalDom'?'dom':'ocr';
-      const min=IV_MIN[eng];
-      if(!(parseFloat(iv.value) >= min)){ iv.value=String(min); toast('轮询间隔已自动调整为最短 '+min+' 秒','err'); }
-      try{ localStorage.setItem('txw_iv_'+id, iv.value); }catch(_){ }
-      try{ fetch('/api/auto/conf',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(ivPayload())}); }catch(_){ }
-    });
-  });
-}
-function setStatus(t){ document.getElementById('status').textContent=t; }
-async function doScan(){
-  curDir=document.getElementById('dir').value.trim();
-  if(!curDir){return;}
-  setStatus('扫描中…');
-  const r=await fetch('/api/scan?dir='+encodeURIComponent(curDir));
-  const j=await r.json();
-  // 手动扫描: 重置自动轮询的"新"追踪（与基线机制各自独立）
-  autoNewIds.clear();
-  lastSnap=new Map((j.courses||[]).map(c=>[c.id,c.mtimeMs]));
-  applyScan(j);
-}
-function applyScan(j){
-  // 后端失败时返回 {ok:false,msg}（没有 error 字段），旧版判 j.error 恒为假 → j.courses 为 undefined，
-  // 会把渲染带崩（"共 undefined 个课程" 且列表抛错）。改为按 ok 判定并兜底空数组。
-  if(j.ok===false){ const m=j.msg||'扫描失败'; setStatus(m); document.getElementById('courseList').innerHTML='<div class="card empty">'+m+'</div>'; return; }
-  // 轮询刷新时保留用户已勾选状态
-  const checked=[...document.querySelectorAll('.ck:checked')].map(x=>x.dataset.id);
-  courses=j.courses||[];
-  setStatus('共 '+j.count+' 个课程'+(j.hasBaseline?'（已设基线）':'（未设基线，全部视为新）')+(pollEnabled?' · 自动轮询中':''));
-  renderList();
-  checked.forEach(id=>{ const cb=document.querySelector('.ck[data-id="'+String(id).replace(/"/g,'\\"')+'"]'); if(cb) cb.checked=true; });
-}
-async function doPoll(){
-  if(!curDir || !pollEnabled) return;
-  try{
-    const r=await fetch('/api/scan?dir='+encodeURIComponent(curDir));
-    const j=await r.json();
-    if(j.ok===false) return;   // 后端返回 {ok:false,msg}，没有 error 字段（旧判据恒不生效）
-    const now=new Map();
-    for(const c of (j.courses||[])){
-      const prev=lastSnap.get(c.id);
-      if(prev===undefined || c.mtimeMs>prev) autoNewIds.add(c.id); // 新出现的目录, 或内容被更新
-      now.set(c.id, c.mtimeMs);
-      c.isNew = (c.isNew || autoNewIds.has(c.id));
-    }
-    lastSnap=now;
-    applyScan(j);
-    setPollStat();
-  }catch(e){}
-}
-function togglePoll(cb){
-  pollIntervalMs=parseInt(document.getElementById('pollInt').value,10)||10000;
-  if(cb.checked){ startPoll(); } else { stopPoll(); }
-}
-function startPoll(){
-  pollEnabled=true;
-  lastSnap=new Map(courses.map(c=>[c.id,c.mtimeMs]));
-  setPollStat();
-  if(pollTimer) clearInterval(pollTimer);
-  pollTimer=setInterval(doPoll, pollIntervalMs);
-}
-function stopPoll(){
-  pollEnabled=false;
-  if(pollTimer){ clearInterval(pollTimer); pollTimer=null; }
-  document.getElementById('pollStat').textContent='';
-}
-function setPollStat(){
-  if(!pollEnabled){ document.getElementById('pollStat').textContent=''; return; }
-  const t=new Date().toLocaleTimeString('zh-CN',{hour12:false});
-  document.getElementById('pollStat').textContent='轮询中 · 上次 '+t+' · 自动标记新到 '+autoNewIds.size+' 个';
-}
-function renderList(){
-  const el=document.getElementById('courseList');
-  if(!courses.length){ el.innerHTML='<div class="card empty">该目录下没有找到任何课程文件夹（index.html.u3enc 或 paper.xml.u3enc）。</div>'; return; }
-  let h='<div class="tbl-wrap"><table><thead><tr><th style="width:34px"><input type="checkbox" onclick="toggleAll(this)"></th><th>课程ID</th><th>题型/状态</th><th>小题</th><th>可解密</th><th>下载时间</th><th>状态</th></tr></thead><tbody>';
-  for(const c of courses){
-    const dt=new Date(c.mtime).toLocaleString('zh-CN',{hour12:false});
-    let decBadge = c.extractable ? '<span class="badge listen">✓ 可解密</span>'
-                 : (c.hasPaper ? '<span class="badge warn">有题无答案</span>' : '<span class="badge old">仅壳</span>');
-    h+='<tr>'
-      +'<td><input type="checkbox" class="ck" data-id="'+c.id+'"'+(c.isNew&&c.extractable?' checked':'')+(c.extractable?'':' disabled title="仅壳: 请在客户端打开此练习并加载后重试"')+'></td>'
-      +'<td style="font-family:Consolas,monospace;font-size:12.5px">'+c.id+'</td>'
-      +'<td>'+(c.courseType||'-')+(c.kind==='flipbook'&&c.choiceCount?(' · '+c.choiceCount+'选择'):'')+'</td>'
-      +'<td>'+(c.qCount||'-')+'</td>'
-      +'<td>'+decBadge+'</td>'
-      +'<td style="white-space:nowrap;color:var(--sub);font-size:12.5px">'+dt+'</td>'
-      +'<td>'+(c.isNew?'<span class="badge new">新</span>':'<span class="badge old">旧</span>')+'</td>'
-      +'</tr>';
-  }
-  h+='</tbody></table></div>';
-  el.innerHTML=h;
-}
-function toggleAll(cb){ document.querySelectorAll('.ck').forEach(x=>{ if(!x.disabled) x.checked=cb.checked; }); }
-async function setBaseline(){
-  setStatus('设置基线中…');
-  const r=await fetch('/api/baseline',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dir:curDir})});
-  const j=await r.json();
-  setStatus(j.ok?('基线已设置，标记 '+j.set+' 个为旧'):('失败'));
-  toast(j.ok?('基线已设置，'+j.set+' 个课程标记为旧'):'基线设置失败', j.ok?'ok':'err');
-  doScan();
-}
-function selectedIds(){ return [...document.querySelectorAll('.ck:checked')].map(x=>x.dataset.id); }
-async function extractSelected(){
-  const ids=selectedIds();
-  if(!ids.length){ setStatus('请先勾选课程'); toast('请先勾选要提取的课程','err'); return; }
-  setStatus('解密提取中…');
-  const r=await fetch('/api/extract',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dir:curDir,ids})});
-  const j=await r.json();
-  setStatus('已提取 '+ids.length+' 个课程');
-  renderResults(j.courses||[]);   // 后端异常时返回 {ok:false,msg}（无 courses），兜底避免渲染崩溃
-  const errs=(j.courses||[]).filter(c=>c.error);
-  if(errs.length) toast(errs.length+' 个课程提取失败：'+errs[0].error.slice(0,80),'err');
-}
-function escSrv(s){ s = (s===null||s===undefined)?'':String(s); return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
-// 属性位转义。escSrv 只保护"元素文本位"，属性位还必须处理引号，
-// 否则值里一个 " 就能截断属性、改写结构（见 dl 按钮的历史 bug）。
-function escAttr(s){ s = (s===null||s===undefined)?'':String(s); return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
-function fmtTime(s){ try { return new Date(s).toLocaleString('zh-CN',{hour12:false}); } catch { return s||'-'; } }
-function renderResults(list){
-  const el=document.getElementById('results');
-  let h='';
-  for(const c of list){
-    if(c.error){ h+='<div class="course-block"><div class="course-head"><span class="t">'+escSrv(c.id)+'</span><span class="m" style="color:var(--ok)">错误: '+escSrv(c.error)+'</span></div></div>'; continue; }
-    const qs=c.questions||[];
-    h+='<div class="course-block"><div class="course-head">'
-      +'<span><span class="t">'+escSrv(c.id)+'</span> '
-      +(c.courseType?'<span class="badge listen">'+escSrv(c.courseType)+'</span> ':'')
-      +'<span class="m">共 '+qs.length+' 题，听力 '+c.listenCount+' 题 | 下载时间: '+fmtTime(c.downloadTime)+'</span></span>'
-      // 修复：原写法 JSON.stringify(c.id) 自带双引号，拼进 onclick="..." 会当场截断属性，
-      // 属性变成 dl(this,  → 点击必然抛 SyntaxError，表现为"完全无反应"（v2 复现器实测）。
-      // 现改为：值放 data-id（HTML 属性转义由 setAttribute 语义保证），onclick 只传 this。
-      +'<span class="dl"><button data-id="'+escAttr(c.id)+'" onclick="dl(this,\'json\')">下载JSON</button>'
-      +'<button data-id="'+escAttr(c.id)+'" onclick="dl(this,\'html\')">下载HTML</button></span>'
-      +'</div><div style="overflow:auto"><table class="qtbl">'
-      // 固定列宽：短题（选择题）靠这套比例排得整齐；长题走下面的通栏分支，不受此限。
-      // 解析/原文列给得最宽 —— 听力题的原文（实测 648~1411 字）都落在这一列。
-      +'<colgroup><col style="width:4%"><col style="width:8%"><col style="width:26%"><col style="width:20%"><col style="width:12%"><col style="width:30%"></colgroup>'
-      +'<thead><tr><th>题号</th><th>题型</th><th>题干</th><th>选项(✓正确)</th><th>答案</th><th>解析/原文</th></tr></thead><tbody>';
-    // 题干/答案任一超长即视为「长内容题」（读后续写、作文）—— 这类题干/范文是整篇文本，
-    // 塞进 6 列中的一格必然不可读。实测阈值区分度很大：普通选择题题干 ≤73 字、答案是单个字母；
-    // 续写/作文题干 407~2021 字、答案 878~1246 字。
-    // ⚠️ 判据**不含 analysis**：听力题的解析列装的是听力原文（648~1411 字），
-    //    那是正常的表列内容，若把它算成长题会让所有听力课都退化成通栏（实测踩过）。
-    const LONG = 200;
-    for(const q of qs){
-      const opts=q.options.map(o=>'<div class="'+(o.id===q.ans?'ok':'')+'">'+escSrv(o.id)+'. '+escSrv(o.text)+(o.id===q.ans?' ✓':'')+'</div>').join('');
-      const isLong=(q.qt||'').length>LONG || (q.ans||'').length>LONG || (q.directions||[]).length>0;
-      if(isLong){
-        // 作答提示（读后续写里是各段开头语）—— 与「选项」是两种语义，不能混在一起显示
-        const dirsHtml=(q.directions||[]).map(d=>'<div>'+escSrv(d.id)+'. '+escSrv(d.text)+'</div>').join('');
-        h+='<tr><td colspan="6"><div class="qb">'
-          +'<div class="qb-h">#'+escSrv(q.no)
-          +(q.type?' <span class="badge listen" style="font-size:11px">'+escSrv(q.type)+'</span>':'')
-          +(q.src?' <span class="badge listen" style="font-size:11px">'+escSrv(q.src)+'</span>':'')
-          +'</div>'
-          +(q.qt?'<div class="qb-s"><b>题干</b><div class="qb-t">'+escSrv(q.qt)+'</div></div>':'')
-          +((dirsHtml||q.wordNum)?'<div class="qb-s"><b>作答提示</b><div class="qb-t">'
-              +dirsHtml
-              +(q.wordNum?'<div class="qb-note">词数要求：约 '+escSrv(q.wordNum)+' 词</div>':'')
-            +'</div></div>':'')
-          +(opts?'<div class="qb-s"><b>选项</b><div class="qb-opts">'+opts+'</div></div>':'')
-          +(q.ans?'<div class="qb-s"><b>答案</b><div class="qb-t qb-ans">'+escSrv(q.ans)+'</div></div>':'')
-          +(q.analysis?'<div class="qb-s"><b>解析/原文</b><div class="qb-t">'+escSrv(q.analysis)+'</div></div>':'')
-          +'</div></td></tr>';
-        continue;
-      }
-      h+='<tr><td>'+escSrv(q.no)+'</td><td>'+escSrv(q.type||'')+(q.src?'<br><span class="badge listen" style="font-size:11px">'+escSrv(q.src)+'</span>':'')+'</td><td>'+escSrv(q.qt)+'</td><td class="opts">'+opts+'</td><td class="ans">'+escSrv(q.ans)+'</td><td class="ana">'+escSrv(q.analysis)+'</td></tr>';
-    }
-    h+='</tbody></table></div></div>';
-  }
-  el.innerHTML=h;
-  window._last=list;
-}
-// 下载改为「明确告知落盘位置」。
-// 原因：原实现是纯浏览器式 Blob 下载，WebView2 无 DownloadStarting 处理器 → 文件落到不可预期的
-// 默认目录，用户反馈"我根本找不到"。现在后端固定接管到 ExportDir 并回传真实路径，前端展示 + 可一键打开。
-let __expDir = '';
-function dl(btn,fmt){
-  const id = (btn && btn.getAttribute && btn.getAttribute('data-id')) || '';
-  const c=(window._last||[]).find(x=>x.id===id); if(!c)return;
-  let blob,text,name;
-  if(fmt==='json'){ text=JSON.stringify(c,null,2); name=id+'.json'; blob=new Blob([text],{type:'application/json'}); }
-  else { text=toHTML(c); name=id+'.html'; blob=new Blob([text],{type:'text/html'}); }
-  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; a.click();
-  // 防抖：等后端 DownloadStarting 把落盘路径写回（同名已存在会加 (1)(2)）
-  const expect=name;
-  let tries=0;
-  const poll=async()=>{
-    tries++;
-    try{
-      const j = await (await fetch('/api/download/last',{})).json();
-      if(j && j.ok && j.last){
-        const base = j.last.split('\\').pop();
-        const baseS = base || '';
-        if(baseS===expect || baseS.indexOf(expect.replace(/\.[^.]+$/,''))===0 || tries>=4){
-          showExportTip(j.last); return;
-        }
-      }
-    }catch(_){}
-    if(tries<6) setTimeout(poll,180);
-    else { showExportTip(''); }
-  };
-  setTimeout(poll,180);
-}
-async function showExportTip(fullPath){
-  if(!__expDir){
-    try{ const j = await (await fetch('/api/download/conf',{})).json(); __expDir = (j&&j.dir)||''; }catch(_){}
-  }
-  let tip=document.getElementById('expTip');
-  if(!tip){
-    tip=document.createElement('div'); tip.id='expTip';
-    tip.className='exp-tip';
-    document.body.appendChild(tip);
-  }
-  const dir = fullPath ? fullPath.replace(/\\[^\\]+$/,'') : __expDir;
-  const file = fullPath && fullPath.indexOf('\\')>=0 ? fullPath.split('\\').pop() : '';
-  tip.innerHTML = fullPath
-    ? '<b>已保存到</b><code title="点击复制">'+escSrv(fullPath)+'</code>'
-    : '<b>已保存到</b><code title="点击复制">'+escSrv(dir||'（默认下载目录）')+'</code><span class="warn">（未取到具体文件名，请到该目录查看）</span>';
-  tip.innerHTML += '<span class="ops">'
-    +'<button data-p="'+escAttr(fullPath||'')+'" onclick="expOpen(this)">打开所在文件夹</button>'
-    +'<button data-p="'+escAttr(fullPath||dir)+'" onclick="expCopy(this)">复制路径</button>'
-    +'<button onclick="pickExpDir(true)">更改目录</button>'
-    +'<button onclick="this.parentNode.parentNode.remove()">知道了</button></span>';
-  tip.style.display='flex';
-  clearTimeout(window.__expTipT);
-  window.__expTipT=setTimeout(()=>{ const t=document.getElementById('expTip'); if(t)t.style.display='none'; }, 20000);
-}
-// 入口一律无参，值从按钮的 data-p 取（避免外部路径内联进 onclick 截断属性）
-function expOpen(btn){ const p=(btn&&btn.getAttribute&&btn.getAttribute('data-p'))||''; return openExpFolder(p); }
-function expCopy(btn){ const p=(btn&&btn.getAttribute&&btn.getAttribute('data-p'))||''; return copyExpText(p,btn); }
-async function openExpFolder(p){
-  let j={ok:false};
-  try{ j = await (await fetch('/api/download/open',{method:'POST',body:JSON.stringify({path:p||''})})).json(); }catch(_){}
-  if(!j.ok) alert('打开文件夹失败。路径：\n'+(p||__expDir||'（未知）')+'\n\n可手动复制上面的路径到资源管理器。');
-}
-function copyExpText(t,btn){
-  try{
-    const ta=document.createElement('textarea'); ta.value=t; document.body.appendChild(ta); ta.select();
-    document.execCommand('copy'); ta.remove();
-    const old=btn.textContent; btn.textContent='已复制'; setTimeout(()=>btn.textContent=old,1200);
-  }catch(_){ alert(t); }
-}
-// ---- 导出位置（常驻设置卡片）----
-// 刷新常驻卡片：显示当前目录 + 是否默认 + 是否可写
-// badge 只在"确知是自定义"时才显示「自定义」。
-// 原来写 isDefault ? 默认 : 自定义 —— 后端不可用时 isDefault 是 undefined，
-// 会被判成"自定义"，把默认状态标错。现在改成三分支：显式 true=默认，显式 false=自定义，
-// 拿不到结论（undefined/null）→ 不贴标签，避免误导。
-function renderExpDir(dir, isDefault, warn){
-  __expDir = dir || '';
-  const inp = document.getElementById('expDirInput');
-  const stat = document.getElementById('expDirStat');
-  const badge = document.getElementById('expDirBadge');
-  if(inp && document.activeElement !== inp) inp.value = dir || '';
-  if(stat) stat.textContent = warn ? warn : ('当前目录：' + (dir || '（未设置）'));
-  if(badge){
-    if(isDefault === true) badge.innerHTML = '<span class="badge listen">默认</span>';
-    else if(isDefault === false) badge.innerHTML = '<span class="badge new">自定义</span>';
-    else badge.innerHTML = '';
-  }
-}
-// 读取后端当前状态并刷新卡片（页面初始化 / 设置后调用）
-async function expDirInit(){
-  try{
-    const j = await (await fetch('/api/download/conf',{})).json();
-    // 后端不可用/超时时 j 是 {ok:false,msg}（fetch 包装统一了异常），此时 j.dir 为空、
-    // j.isDefault 为 undefined。必须显式判 ok，否则会把"读不到"当成"已读到默认"。
-    if(!j || j.ok === false || !j.dir){
-      renderExpDir('', undefined, '读取导出目录失败（不影响下载，将使用默认目录）');
+<script>
+/* ══════════════════════════════════════════════════════════════════════
+   天学网答案提取 · 前端
+   通信：chrome.webview.postMessage({id, path, args}) → {id, data}
+   ══════════════════════════════════════════════════════════════════════ */
+(function () {
+'use strict';
+
+/* ── 通道 ───────────────────────────────────────────────────────────── */
+var HAS_WV = !!(window.chrome && window.chrome.webview);
+var PEND = {};
+var SEQ = 100;
+
+if (HAS_WV) {
+  window.chrome.webview.addEventListener('message', function (ev) {
+    var m = ev.data;
+    if (typeof m === 'string') { try { m = JSON.parse(m); } catch (e) { return; } }
+    if (!m) return;
+    /* 后端主动推的事件（无 id）：不是请求-响应，别去 PEND 里找。 */
+    if (m.type === 'event') {
+      if (m.name === 'scan-changed') onScanChanged(m.data);
       return;
     }
-    renderExpDir(j.dir, !!j.isDefault);
-  }catch(_){ renderExpDir('', undefined, '读取导出目录失败（不影响下载，将使用默认目录）'); }
+    if (m.id == null) return;
+    var slot = PEND[m.id];
+    if (!slot) return;                 // 已超时丢弃的回包
+    delete PEND[m.id];
+    clearTimeout(slot.timer);
+    var v;
+    try { v = (typeof m.data === 'string') ? JSON.parse(m.data) : m.data; }
+    catch (e) { slot.resolve({ ok: false, msg: '后端返回的内容无法解析' }); return; }
+    slot.resolve(v);
+  });
 }
-// 手动设置（输入框回车 / onchange / 恢复默认按钮）。空字符串 = 恢复默认。
-async function setExpDir(dir){
-  const p = (dir===null||dir===undefined) ? '' : String(dir);
-  let j = {ok:false};
-  try{ j = await (await fetch('/api/download/set',{method:'POST',body:JSON.stringify({dir:p})})).json(); }catch(e){ j = {ok:false, msg:'调用失败：'+e.message}; }
-  if(j.dir) renderExpDir(j.dir, !!j.isDefault);
-  toast(j.ok ? (j.isDefault ? '已恢复默认导出目录' : '导出目录已更新') : (j.msg||'设置失败'), j.ok?'ok':'err');
-  if(!j.ok && j.msg) alert(j.msg);
-}
-// 打开当前导出目录（不依赖"最近一次导出"）
-async function openExpDirNow(){
-  let j = {ok:false};
-  try{ j = await (await fetch('/api/download/opendir',{method:'POST',body:'{}'})).json(); }catch(_){}
-  if(j.dir) renderExpDir(j.dir);
-  if(!j.ok) alert('打开文件夹失败。路径：\n'+(j.dir||__expDir||'（未知）'));
-}
-async function pickExpDir(fromCard){
-  let j={ok:false};
-  try{ j = await (await fetch('/api/download/pick',{method:'POST',body:'{}'})).json(); }catch(_){}
-  if(j.dir) renderExpDir(j.dir, !!j.isDefault);
-  // 常驻卡片模式下不弹「已取消」打扰用户；提示条模式保留原有 alert 行为
-  if(fromCard){ if(j.ok) toast('导出目录已更新','ok'); else if(j.msg && j.msg!=='已取消') alert(j.msg); return; }
-  if(j.msg) alert(j.msg);
-}
-function toHTML(c){
-  // 与 renderResults 用同一套排版规则：长内容题（读后续写/作文）通栏分节，
-  // 否则 6 列固定宽度会把 2000 字的题干挤成一条窄柱。
-  // 判据同样**只看题干/答案**：听力题的解析列装听力原文，属正常表列内容。
-  const LONG=200;
-  let rows='';
-  for(const q of (c.questions||[])){
-    const opts=q.options.map(o=>'<div class="'+(o.id===q.ans?'ok':'')+'">'+escSrv(o.id)+'. '+escSrv(o.text)+(o.id===q.ans?' ✓':'')+'</div>').join('');
-    const isLong=(q.qt||'').length>LONG || (q.ans||'').length>LONG || (q.directions||[]).length>0;
-    if(isLong){
-      // 作答提示（读后续写里是各段开头语）—— 与「选项」是两种语义
-      const dirsHtml=(q.directions||[]).map(d=>'<div>'+escSrv(d.id)+'. '+escSrv(d.text)+'</div>').join('');
-      rows+='<tr><td colspan="6"><div class="qb">'
-        +'<div class="qb-h">#'+escSrv(q.no)+(q.type?' ['+escSrv(q.type)+']':'')+(q.src?' ('+escSrv(q.src)+')':'')+'</div>'
-        +(q.qt?'<div class="qb-s"><b>题干</b><div class="qb-t">'+escSrv(q.qt)+'</div></div>':'')
-        +((dirsHtml||q.wordNum)?'<div class="qb-s"><b>作答提示</b><div class="qb-t">'
-            +dirsHtml
-            +(q.wordNum?'<div class="qb-note">词数要求：约 '+escSrv(q.wordNum)+' 词</div>':'')
-          +'</div></div>':'')
-        +(opts?'<div class="qb-s"><b>选项</b><div>'+opts+'</div></div>':'')
-        +(q.ans?'<div class="qb-s"><b>答案</b><div class="qb-t qb-ans">'+escSrv(q.ans)+'</div></div>':'')
-        +(q.analysis?'<div class="qb-s"><b>解析/原文</b><div class="qb-t">'+escSrv(q.analysis)+'</div></div>':'')
-        +'</div></td></tr>';
-      continue;
-    }
-    rows+='<tr><td>'+escSrv(q.no)+'</td><td>'+escSrv(q.type||'')+(q.src?'<br>('+escSrv(q.src)+')':'')+'</td><td>'+escSrv(q.qt)+'</td><td>'+opts+'</td><td class="ans">'+escSrv(q.ans)+'</td><td>'+escSrv(q.analysis)+'</td></tr>';
-  }
-  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>'+escSrv(c.id)+'</title>'
-    +'<style>body{font-family:system-ui,sans-serif;margin:20px}'
-    +'table{border-collapse:collapse;width:100%;font-size:13px;table-layout:fixed}'
-    +'th,td{border:1px solid #ccc;padding:6px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}'
-    +'.ok{color:#0f8a5f;font-weight:700}.ans{color:#cf3328;font-weight:700;white-space:pre-wrap;word-break:break-word}'
-    +'.qb-h{font-weight:600;color:#555;margin-bottom:2px}.qb-s{margin-top:10px}'
-    +'.qb-s>b{display:block;font-size:11.5px;color:#888;margin-bottom:3px}'
-    +'.qb-note{color:#888;font-size:11.5px;margin-top:4px}'
-    +'.qb-t{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}.qb-ans{color:#cf3328;font-weight:600}'
-    +'</style>'
-    +'</head><body><h2>'+escSrv(c.id)+(c.courseType?' ('+escSrv(c.courseType)+')':'')+'</h2>'
-    +'<p style="color:#666;font-size:13px;margin:4px 0 14px">下载时间: '+(c.downloadTime?fmtTime(c.downloadTime):'-')+'</p>'
-    +'<table><colgroup><col style="width:4%"><col style="width:8%"><col style="width:26%"><col style="width:20%"><col style="width:12%"><col style="width:30%"></colgroup>'
-    +'<thead><tr><th>题号</th><th>题型</th><th>题干</th><th>选项</th><th>答案</th><th>解析/原文</th></tr></thead><tbody>'+rows+'</tbody></table></body></html>';
-}
-// ---- 选项卡 + hash 导航（浏览器前进/后退也可用）----
-function showTab(t, skipHash){
-  document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===t));
-  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('active',p.id==='tab-'+t));
-  if(t==='auto'){ probeClient(); mcRefresh(); if(!window._autoWinLoaded){ window._autoWinLoaded=true; autoRefresh(); } }
-  if(t==='cap'){ capMcRefresh(); }
-  if(!skipHash){ try{ history.replaceState(null,'','#'+t); }catch(_){ try{ location.hash=t; }catch(_){ } } }
-}
-window.addEventListener('hashchange',()=>{ const h=(location.hash||'').replace('#',''); if(['scan','bank','auto','cap','report'].includes(h)) showTab(h,true); });
 
-// ================= 作文报告 =================
-let __report = null;
-async function reportExtract(){
-  const btn=document.getElementById('reportBtn'), st=document.getElementById('reportStatus');
-  if(btn) btn.disabled=true;
-  if(st) st.textContent='正在连接客户端报告页…';
-  try{
-    const j=await __call('/api/report/extract', {});
-    __report=j; renderReport(j);
-  }catch(e){
-    if(st) st.textContent='提取失败: '+(e&&e.message?e.message:e);
-  }finally{ if(btn) btn.disabled=false; }
-}
-function renderReport(j){
-  const st=document.getElementById('reportStatus'), box=document.getElementById('reportResult');
-  if(!box) return;
-  if(!j || j.ok===false){
-    const msg=(j&&j.msg)||'提取失败';
-    if(st) st.textContent=msg;
-    const cand=(j&&j.candidates&&j.candidates.length)
-      ? '<div class="hint" style="margin-top:10px">当前客户端里的页面：<br>'+j.candidates.map(escSrv).join('<br>')+'</div>' : '';
-    box.innerHTML='<div class="card empty" style="margin-top:14px">'+escSrv(msg)+cand+'</div>';
-    return;
-  }
-  if(st) st.textContent='已提取 '+j.chars+' 字 · 已保存到导出目录';
-  // 注意：报告正文/路径是「远端内容」，**绝不能**内联进 onclick 属性（正文里一个引号或 </button> 就能把
-  // 标记截断，甚至注入）。因此按钮一律走无参函数，值从 __report 里取。
-  const ops=''
-    +'<button class="primary" onclick="reportOpen()">打开报告（HTML）</button>'
-    +'<button onclick="reportOpenFolder()">打开所在文件夹</button>'
-    +'<button onclick="reportCopy(this)">复制正文</button>';
-  box.innerHTML='<div class="card" style="margin-top:14px">'
-    +'<div class="ct">提取结果<span class="cd">'+escSrv(j.msg||'')+'</span></div>'
-    +'<div class="toolbar">'+ops+'</div>'
-    +'<div class="hint" style="margin:8px 0">报告页：<code>'+escSrv((j.url||'').slice(0,150))+'</code><br>已保存：<code>'+escSrv(j.txt||'')+'</code></div>'
-    +'<pre class="console" style="max-height:46vh;white-space:pre-wrap">'+escSrv(j.text||'')+'</pre>'
-    +'</div>';
-}
-async function reportOpenFolder(){
-  await openExpFolder((__report&&__report.html)||'');
-}
-function reportCopy(btn){
-  copyExpText((__report&&__report.text)||'', btn);
-}
-async function reportOpen(){
-  let j={ok:false};
-  try{ j=await (await fetch('/api/report/open',{method:'POST',body:JSON.stringify({path:(__report&&__report.html)||''})})).json(); }catch(_){}
-  if(!j.ok) alert('打开失败。可点「打开所在文件夹」，再双击其中的 .html 文件查看。');
-}
-async function bankRebuild(){ BANK=null; document.getElementById('bankStatus').textContent='索引已重置，下次匹配时重建'; toast('题库索引已重置，下次匹配时自动重建'); }
-async function bankMatch(){
-  const paper=document.getElementById('bankPaper').value;
-  const dir=document.getElementById('dir').value.trim()||curDir;
-  const el=document.getElementById('bankResult');
-  if(!paper.trim()){ el.innerHTML='<div class="card empty">请先粘贴试卷文本</div>'; return; }
-  el.innerHTML='<div class="card loading">匹配中</div>';
-  const r=await fetch('/api/bank/answer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dir,paper})});
-  const j=await r.json();
-  // 持久化：试卷文本 + 匹配结果，防止跳转/刷新丢失
-  try{ localStorage.setItem('txw_bankPaper', paper); localStorage.setItem('txw_bankResult', JSON.stringify(j)); }catch(_){}
-  renderBankResult(j);
-}
-function renderBankResult(j){
-  // 后端异常时返回 {ok:false,msg}（没有 bankCount/questions）→ 直接渲染会把 undefined 铺到界面上
-  if(j && j.ok===false){ const b0=document.getElementById('bankCountBadge'); if(b0) b0.textContent='题库 —';
-    document.getElementById('bankStatus').textContent=j.msg||'查询失败'; return; }
-  const bc=document.getElementById('bankCountBadge'); if(bc) bc.textContent='题库 '+j.bankCount+' 题';
-  document.getElementById('bankStatus').textContent='题库 '+j.bankCount+' 题';
-  const mappedN=(j.questions||[]).filter(q=>q.mapped).length;
-  let h=(mappedN?'<div class="info-card" style="margin-top:-6px">其中 '+mappedN+' 题已按<b>选项内容</b>对应到本题选项（选项顺序被天学网打乱也不影响）——答案字母旁的绿色文字即本题中的原选项。</div>':'');
-  h+='<div class="tbl-wrap"><table><thead><tr><th>#</th><th>题干/选项(✓为本题答案)</th><th>置信度</th><th>命中来源</th><th>题库原题答案</th><th>本题答案(字母+内容)</th></tr></thead><tbody>';
-  for(const q of (j.questions||[])){
-    const cls=q.conf==='高置信'?'badge new':(q.conf==='未命中'?'badge old':'badge warn');
-    // 选项列表：按本题字母位置高亮答案项（绿色 ✓）
-    let optsHtml='';
-    if(q.opts&&q.opts.length){
-      const optDivs=q.opts.map((o,i)=>{
-        const hit=q.targetAns&&'ABCD'[i]===q.targetAns;
-        return '<div class="'+(hit?'ok':'')+'">'+(hit?'✓ ':'')+escSrv(o)+(hit?' <span style="font-weight:400;color:#667089;font-size:11px">← 本题答案</span>':'')+'</div>';
-      });
-      optsHtml='<div class="opts" style="font-size:12px;color:var(--sub);margin-top:4px">'+optDivs.join('')+'</div>';
+/** 调用后端。超时兜底：后端不回话时必须 reject，否则调用方永久挂起。 */
+function api(path, args, ms) {
+  if (!HAS_WV) return Promise.resolve({ ok: false, msg: '请通过主程序打开界面' });
+  var limit = ms || 15000;
+  return new Promise(function (resolve, reject) {
+    var id = ++SEQ;
+    var done = false;
+    var timer = setTimeout(function () {
+      if (done) return;
+      done = true;
+      delete PEND[id];
+      reject(new Error('后端没有响应（' + path + '，' + Math.round(limit / 1000) + ' 秒）'));
+    }, limit);
+    PEND[id] = {
+      timer: timer,
+      resolve: function (v) { if (done) return; done = true; resolve(v); }
+    };
+    try {
+      window.chrome.webview.postMessage(JSON.stringify({ id: id, path: path, args: args || {} }));
+    } catch (e) {
+      if (!done) { done = true; clearTimeout(timer); delete PEND[id]; reject(new Error('发送失败：' + e.message)); }
     }
-    // 本题答案单元格：优先 本题字母+本题内容；映射失败时给 题库字母+题库内容 并提示按内容核对
-    let ansCell='—';
-    if(q.conf!=='未命中'){
-      if(q.targetAns){
-        ansCell='<span class="ans" style="font-size:16px">'+escSrv(q.targetAns)+'</span>'
-          +'<div style="color:var(--new);font-size:12.5px;margin-top:2px">'+escSrv(q.targetText||'')+'</div>';
-      } else {
-        ansCell='<span class="ans">'+escSrv(q.ans)+'</span><span style="color:#667089;font-size:11px">(题库)</span>'
-          +'<div style="color:#3d4657;font-size:12.5px;margin-top:2px">'+escSrv(q.bankAnsText||'')+'</div>'
-          +'<div style="color:var(--warn);font-size:11px;margin-top:2px">本题选项与题库文本不一致，请按内容核对</div>';
+  });
+}
+
+/* ── 基础工具 ───────────────────────────────────────────────────────── */
+function esc(s) {
+  return (s === null || s === undefined ? '' : String(s))
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+/* 属性位转义：五个字符全做，不依赖 esc() —— 属性值里少转一个 & 就可能被后续字符拼出实体而截断。 */
+function escAttr(s) {
+  return (s === null || s === undefined ? '' : String(s))
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function fmtSize(b) {
+  if (!b && b !== 0) return '—';
+  var u = ['B', 'KB', 'MB', 'GB'], i = 0, n = Number(b);
+  while (n >= 1024 && i < 3) { n /= 1024; i++; }
+  return (i === 0 ? n : n.toFixed(n >= 100 ? 0 : 1)) + ' ' + u[i];
+}
+function fmtTime(s) {
+  if (!s) return '—';
+  try { return new Date(s).toLocaleString('zh-CN', { hour12: false }); } catch (e) { return String(s); }
+}
+function letter(i) { return String.fromCharCode(65 + i); }
+
+function toast(msg, type) {
+  if (!msg) return;
+  var box = document.getElementById('toasts');
+  var el = document.createElement('div');
+  el.className = 'toast ' + (type || '');
+  el.innerHTML = '<span class="td"></span><span class="tx">' + esc(msg) + '</span>';
+  box.appendChild(el);
+  while (box.children.length > 3) box.removeChild(box.firstChild);
+  setTimeout(function () {
+    el.classList.add('is-out');
+    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 200);
+  }, type === 'err' ? 5200 : 3200);
+}
+
+function mask(html) {
+  var m = document.createElement('div');
+  m.className = 'mask';
+  m.innerHTML = html;
+  m.addEventListener('click', function (e) { if (e.target === m) m.remove(); });
+  document.getElementById('modalRoot').appendChild(m);
+  return m;
+}
+
+function confirmBox(title, body, okText, danger) {
+  return new Promise(function (resolve) {
+    var m = mask(
+      '<div class="modal">' +
+        '<div class="modal-head">' + esc(title) + '</div>' +
+        '<div class="modal-body">' + body + '</div>' +
+        '<div class="modal-foot">' +
+          '<button class="btn" data-m="0">取消</button>' +
+          '<button class="btn ' + (danger ? 'btn-danger' : 'btn-primary') + '" data-m="1">' + esc(okText || '确定') + '</button>' +
+        '</div>' +
+      '</div>');
+    m.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-m]');
+      if (!b) return;
+      m.remove();
+      resolve(b.dataset.m === '1');
+    });
+  });
+}
+
+function promptBox(title, desc, placeholder) {
+  return new Promise(function (resolve) {
+    var m = mask(
+      '<div class="modal">' +
+        '<div class="modal-head">' + esc(title) + '</div>' +
+        '<div class="modal-body"><p style="margin:0 0 9px">' + esc(desc) + '</p>' +
+          '<input class="input is-mono" id="promptInput" placeholder="' + escAttr(placeholder || '') + '">' +
+        '</div>' +
+        '<div class="modal-foot">' +
+          '<button class="btn" data-m="0">取消</button>' +
+          '<button class="btn btn-primary" data-m="1">确定</button>' +
+        '</div>' +
+      '</div>');
+    var input = m.querySelector('#promptInput');
+    setTimeout(function () { input.focus(); }, 30);
+    m.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-m]');
+      if (!b) return;
+      var v = b.dataset.m === '1' ? input.value.trim() : null;
+      m.remove();
+      resolve(v);
+    });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { var v = input.value.trim(); m.remove(); resolve(v); }
+    });
+  });
+}
+
+/* ── 状态 ───────────────────────────────────────────────────────────── */
+var S = {
+  page: 'answers',
+  connected: '',            // '' | 'ok' | 'hidden'
+  engine: 'dom',
+  ivDom: 1,
+  ivOcr: 20,
+  conf: { minConf: 'mid' },
+  mc: { running: false, answers: 0, live: 0, words: 0, hostsStale: false, log: '',
+        clientRunning: false, clientStale: false, dnsOk: true, markerOk: true,
+        liveList: [], list: [], files: [], sig: '' },
+  auto: { running: false, round: 0, clicked: 0, notFound: 0, pages: 0, engine: 'dom',
+          log: [], startedAt: 0, endDetected: false, preview: [] },
+  exp: { dir: '', isDefault: null, last: '' },   // isDefault: true=默认 / false=自定义 / null=未知（不贴标签）
+  keys: { count: 0, list: [] },
+  wins: [],
+  win: '',
+  lib: { dir: '', courses: [], sel: {}, scanned: false, busy: false, results: null, err: '', watch: false },
+  bank: { paper: '', questions: null, bankCount: 0, busy: false, err: '' },
+  report: { text: '', chars: 0, html: '', txt: '', busy: false, msg: '' },
+  installer: { count: 0, totalMb: 0 },
+  theme: 'system'
+};
+
+var TIMER_AUTO = null;
+
+/* ── 页面外壳 ───────────────────────────────────────────────────────── */
+function head(title, sub, actions) {
+  return '<div class="page-head"><div class="page-head-main"><h1>' + esc(title) + '</h1>' +
+    (sub ? '<p class="page-sub">' + esc(sub) + '</p>' : '') + '</div>' +
+    (actions ? '<div class="page-actions">' + actions + '</div>' : '') + '</div>';
+}
+function group(title, body, note) {
+  return '<div class="group"><div class="group-head"><span class="group-title">' + esc(title) + '</span>' +
+    (note ? '<span class="group-note">' + esc(note) + '</span>' : '') + '</div>' + body + '</div>';
+}
+function empty(icon, title, desc) {
+  return '<div class="empty"><div class="empty-icon">' + icon + '</div>' +
+    '<div class="empty-t">' + esc(title) + '</div>' +
+    (desc ? '<div class="empty-d">' + desc + '</div>' : '') + '</div>';
+}
+function loadingRow(text) {
+  return '<div class="row"><span class="loading"><span class="spinner"></span>' + esc(text) + '</span></div>';
+}
+
+var ICON = {
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h8.5L19 8v12.5H6z"/><path d="M14 3.5V8h4.5"/><path d="m9.2 13.6 1.9 1.9 3.6-3.8"/></svg>',
+  book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="5" height="16" rx="1.2"/><rect x="10.5" y="4" width="5" height="16" rx="1.2"/><path d="M17.6 6.2l2.6 13"/></svg>',
+  doc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3.5h13v17h-13z"/><path d="M8.5 8h7M8.5 11.5h7M8.5 15h4"/></svg>',
+  info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.4"/></svg>'
+};
+
+/* ══ 页面：对答案 ══════════════════════════════════════════════════ */
+function pageAnswers() {
+  var b = S.bank;
+  var mapped = (b.questions || []).filter(function (q) { return q.conf !== '未命中'; }).length;
+  var total = (b.questions || []).length;
+  var note = total ? ('共 ' + total + ' 题 · 命中 ' + mapped + (total - mapped ? ' · 待查 ' + (total - mapped) : '')) : '';
+
+  return '<div class="column">' +
+    head('对答案', '把题目粘进来，或从作业照片识别。一行一题，选项写成 A. xxx',
+      '<button class="btn" data-act="ocr">从图片识别</button>' +
+      '<button class="btn btn-primary" data-act="match"' + (b.busy ? ' disabled' : '') + '>' +
+      (b.busy ? '匹配中…' : '开始对答案') + '</button>') +
+
+    '<div class="group"><div class="card">' +
+      '<div class="row stack" style="padding:14px 16px">' +
+        '<textarea id="paper" class="textarea" spellcheck="false" placeholder="1. What did Tom do last weekend?&#10;A. He went fishing.&#10;B. He went shopping.&#10;&#10;2. Where are they talking?&#10;A. In a bookshop.">' + esc(b.paper) + '</textarea>' +
+      '</div>' +
+      '<div class="row-foot"><span class="hint">可以直接粘贴 · 也可以把图片拖进来</span>' +
+        '<button class="btn btn-sm" data-act="clear-paper">清空</button></div>' +
+    '</div></div>' +
+
+    group('匹配结果', '<div class="card" id="ansResult">' + answersBody() + '</div>', note) +
+  '</div>';
+}
+
+function answersBody() {
+  var b = S.bank;
+  if (b.busy) return loadingRow('正在题库里查找…');
+  if (b.err) return '<div class="row"><span class="tag is-bad"><span class="dot"></span>' + esc(b.err) + '</span></div>';
+  if (!b.questions) {
+    return empty(ICON.check, '还没有结果',
+      '答案来自本机已下载的课程与试卷。命中与否只取决于题库里有没有这道题；在客户端多打开几套卷子，题库会自动变厚。');
+  }
+  if (!b.questions.length) return empty(ICON.check, '没解析出题目', '确认每行一题、选项写成 <code>A. xxx</code> 的格式。');
+
+  return b.questions.map(function (q) {
+    var miss = q.conf === '未命中';
+    var ansLetter = q.targetAns || q.ans || '';
+    var ansText = q.targetText || q.bankAnsText || '';
+    var opts = (q.opts || []).map(function (o, i) {
+      var hit = q.targetAns && letter(i) === q.targetAns;
+      return '<div class="opt' + (hit ? ' is-correct' : '') + '"><span class="k">' + letter(i) + '</span><span class="v">' + esc(o) + '</span></div>';
+    }).join('');
+    var needCheck = !miss && !q.targetAns && q.ans;
+
+    var meta = miss
+      ? '<span class="tag">题库里没有这道题</span>'
+      : '<span class="tag' + (q.conf === '高置信' ? ' is-ok' : '') + '"><span class="dot"></span>' + esc(q.conf) + '</span>';
+
+    return '<div class="ans-row">' +
+      '<div class="ans-no">' + esc(String(q.no).padStart(2, '0')) + '</div>' +
+      '<div class="ans-body">' +
+        '<div class="ans-q">' + esc(q.qt) + '</div>' +
+        (ansText ? '<div class="ans-text">' + esc(ansText) + '</div>' : '') +
+        '<div class="ans-meta">' + meta +
+          (q.srcFile ? '<button class="src-link" data-act="bank-source" data-f="' + escAttr(q.srcFile) +
+            '" title="查看解密后的题库源文件">' + esc(q.srcFile) + ' ↗</button>' : '') +
+        '</div>' +
+        (needCheck ? '<div class="ans-meta" style="margin-top:5px"><span class="tag is-warn"><span class="dot"></span>选项与题库文本不一致，请按内容核对</span></div>' : '') +
+        (opts ? '<details class="more"><summary>本题选项</summary><div class="body"><div class="opt-list">' + opts + '</div></div></details>' : '') +
+      '</div>' +
+      '<div class="ans-key"><div class="ans-letter' + (miss ? ' is-miss' : '') + '">' + (miss ? '—' : esc(ansLetter)) + '</div>' +
+        (needCheck ? '<div class="ans-conf">按内容核对</div>' : '') + '</div>' +
+    '</div>';
+  }).join('');
+}
+
+/* ══ 页面：自动作答 ════════════════════════════════════════════════ */
+function pageAuto() {
+  var a = S.auto, dom = S.engine === 'dom';
+  var iv = dom ? S.ivDom : S.ivOcr;
+  var ivMin = dom ? 1 : 5;
+  var confs = [['high', '高'], ['mid', '中'], ['low', '低']];
+
+  var winRow = dom
+    ? '<div class="row"><div class="row-main"><div class="row-title">作答方式</div>' +
+        '<div class="row-desc">直连客户端页面节点，读页面里的答案。选项顺序被打乱也能命中。</div></div>' +
+        '<div class="seg" data-seg="engine"><button data-act="engine" data-v="dom" class="is-on">DOM 直连</button>' +
+        '<button data-act="engine" data-v="ocr">屏幕识别</button></div></div>'
+    : '<div class="row"><div class="row-main"><div class="row-title">作答方式</div>' +
+        '<div class="row-desc">截屏识别 + 模拟点击。DOM 连不上时用这个兜底。</div></div>' +
+        '<div class="seg" data-seg="engine"><button data-act="engine" data-v="dom">DOM 直连</button>' +
+        '<button data-act="engine" data-v="ocr" class="is-on">屏幕识别</button></div></div>';
+
+  var winPick = dom
+    ? '<div class="row"><div class="row-main"><div class="row-title">准备客户端</div>' +
+        '<div class="row-desc' + (a.running ? '' : ' is-warn') + '">先完全退出客户端（含托盘），再由这里启动。调试端口没开，工具连不上页面。</div></div>' +
+        '<button class="btn" data-act="launch">启动客户端</button></div>'
+    : '<div class="row"><div class="row-main"><div class="row-title">目标窗口</div>' +
+        '<div class="row-desc">客户端正常启动后，在这里选中它的窗口。</div></div>' +
+        '<select class="input input-sm" id="winSel" style="width:190px">' +
+          (S.wins.length
+            ? '<option value="">— 选择窗口 —</option>' + S.wins.map(function (w) {
+                return '<option value="' + escAttr(w.title) + '"' + (S.win === w.title ? ' selected' : '') + '>' + esc(w.title) + '</option>';
+              }).join('')
+            : '<option value="">未检测到窗口</option>') +
+        '</select>' +
+        '<button class="btn btn-sm" data-act="refresh-win">刷新</button></div>';
+
+  var metrics =
+    '<div class="metrics">' +
+      '<div class="metric"><div class="metric-k">轮次</div><div class="metric-v" id="mRound">' + (a.round || 0) + '</div></div>' +
+      '<div class="metric"><div class="metric-k">已作答</div><div class="metric-v" id="mClicked">' + (a.clicked || 0) + '</div></div>' +
+      '<div class="metric"><div class="metric-k">未命中</div><div class="metric-v" id="mMiss">' + (a.notFound || 0) + '</div></div>' +
+      '<div class="metric"><div class="metric-k">翻页</div><div class="metric-v" id="mPages">' + (a.pages || 0) + '</div></div>' +
+    '</div>';
+
+  var logs = (a.log || []).length
+    ? a.log.map(function (line) { return logLine(line); }).join('')
+    : '<div class="log-empty">还没开始。点右上角「开始」，这里会实时显示每一题的判定。</div>';
+
+  return '<div class="column">' +
+    head('自动作答', 'DOM 直连读页面内嵌答案；连不上时退回屏幕识别',
+      '<button class="btn ' + (a.running ? 'btn-danger' : 'btn-primary') + '" data-act="' + (a.running ? 'stop' : 'start') + '">' +
+      (a.running ? '停止' : '开始') + '</button>') +
+
+    group('准备', '<div class="card">' + winRow + winPick + '</div>') +
+
+    group('参数', '<div class="card">' +
+      '<div class="row"><div class="row-main"><div class="row-title">最低置信度</div>' +
+        '<div class="row-desc">决定多像才敢点。高=只有题干和选项都对上，低=含模糊匹配。</div></div>' +
+        '<div class="seg" data-seg="conf">' + confs.map(function (c) {
+          return '<button data-act="conf" data-v="' + c[0] + '"' + (S.conf.minConf === c[0] ? ' class="is-on"' : '') + '>' + c[1] + '</button>';
+        }).join('') + '</div></div>' +
+      '<div class="row"><div class="row-main"><div class="row-title">检查间隔</div>' +
+        '<div class="row-desc">' + (dom ? 'DOM 一轮毫秒级完成，1 秒足够。' : '一轮要截图识别，别设太小。') + '</div></div>' +
+        '<input class="input input-sm" id="iv" type="number" min="' + ivMin + '" max="120" step="0.5" value="' + iv + '" style="width:74px;text-align:right">' +
+        '<span class="tag">秒</span></div>' +
+    '</div>') +
+
+    group('运行', '<div class="card">' + metrics +
+      '<div class="row" style="min-height:38px;padding-top:11px;padding-bottom:11px">' +
+        '<span class="tag" id="autoState">' + (a.running ? '<span class="dot"></span>运行中' : '待开始') + '</span>' +
+        '<span class="row-value" id="autoDetail" style="max-width:none;margin-left:auto;font-size:11.5px"></span>' +
+      '</div>' +
+      '<div class="log" id="autoLog">' + logs + '</div>' +
+    '</div>', S.mc.answers ? ('题库 ' + S.mc.answers + ' 条 · 实时 ' + S.mc.live) : '') +
+  '</div>';
+}
+
+function logLine(line) {
+  var m = /^\[([0-9:]+)\]\s*([\s\S]*)$/.exec(line || '');
+  var t = m ? m[1] : '';
+  var body = m ? m[2] : (line || '');
+  var cls = '';
+  if (/未命中|失败|错误|异常/.test(body)) cls = 'bad';
+  else if (/冻结|跳过|未选中|未作答|暂缓/.test(body)) cls = 'warn';
+  else if (/命中|完成|已启动|已开始/.test(body)) cls = 'ok';
+  return '<div class="log-line">' +
+    (t ? '<span class="t">' + esc(t) + '</span>' : '') +
+    '<span class="s ' + cls + '"></span>' +
+    '<span class="m">' + esc(body) + '</span>' +
+  '</div>';
+}
+
+/* ══ 页面：课程库 ══════════════════════════════════════════════════ */
+function pageLibrary() {
+  var L = S.lib;
+  var selN = Object.keys(L.sel).filter(function (k) { return L.sel[k]; }).length;
+  var totalQ = L.courses.reduce(function (s, c) { return s + (c.qCount || 0); }, 0);
+
+  var body;
+  if (L.busy && !L.courses.length) {
+    body = loadingRow('正在扫描数据目录…');
+  } else if (!L.courses.length) {
+    body = empty(ICON.book, L.scanned ? '这个目录里没有课程' : '还没有扫描',
+      L.scanned
+        ? '确认客户端已经下载过内容。若数据目录不对，点右上角「更改目录」。'
+        : '点「扫描」列出客户端已下载的课程与试卷。');
+  } else {
+    var allOn = L.courses.filter(function (c) { return c.extractable; }).every(function (c) { return L.sel[c.id]; });
+    body = '<table class="table">' +
+      '<colgroup><col style="width:34px"><col><col style="width:62px"><col style="width:74px"><col style="width:104px"><col style="width:86px"></colgroup>' +
+      '<thead><tr><th class="c-check"><input type="checkbox" class="check" data-act="sel-all"' + (allOn ? ' checked' : '') + '></th>' +
+      '<th>课程</th><th class="c-num">题目</th><th class="c-size">大小</th><th class="c-time">下载时间</th><th class="c-state">状态</th></tr></thead><tbody>' +
+      L.courses.map(function (c) {
+        var on = !!L.sel[c.id];
+        /* 三态：能解 → 可提取；有题但解不开 → 有题无答案；连题干都没有 → 仅壳。
+           后两种都告诉用户该怎么办，否则只能看到一个灰掉的勾选框。 */
+        var state, tip;
+        if (c.parseError) { state = '<span class="tag is-bad"><span class="dot"></span>无法解析</span>'; tip = c.parseError; }
+        else if (c.extractable) {
+          state = c.isNew ? '<span class="tag is-ok"><span class="dot"></span>新</span>' : '<span class="tag"><span class="dot"></span>可提取</span>';
+          tip = '';
+        } else if (c.hasPaper) { state = '<span class="tag is-warn"><span class="dot"></span>有题无答案</span>'; tip = '题目在，但答案没解出来——可先到「设置 · 密钥」里修复解密'; }
+        else { state = '<span class="tag">仅壳</span>'; tip = '只下载了外壳：在客户端里打开这个练习、等内容加载完再回来重新扫描'; }
+
+        return '<tr' + (tip ? ' title="' + escAttr(tip) + '"' : '') + '>' +
+          '<td class="c-check"><input type="checkbox" class="check" data-act="sel" data-id="' + escAttr(c.id) + '"' +
+            (on ? ' checked' : '') + (c.extractable ? '' : ' disabled') + '></td>' +
+          '<td><span class="cell-title">' + esc(c.title || c.id) + '</span><span class="cell-id">' + esc(c.id) + '</span></td>' +
+          '<td class="c-num">' + (c.qCount || 0) + '</td>' +
+          '<td class="c-size">' + fmtSize(c.size) + '</td>' +
+          '<td class="c-time">' + esc(c.mtime || fmtTime(c.mtimeMs)) + '</td>' +
+          '<td class="c-state">' + state + '</td>' +
+        '</tr>';
+      }).join('') + '</tbody></table>';
+  }
+
+  var foot = selN
+    ? '<div class="row-foot"><span class="hint">已选 <b style="color:var(--label)">' + selN + '</b> 门课程</span>' +
+      '<button class="btn" data-act="sel-none">取消选择</button>' +
+      '<button class="btn btn-primary" data-act="extract">提取</button></div>'
+    : '';
+
+  return '<div class="column is-wide">' +
+    head('课程库', '客户端下载过的课程与试卷，解密后可导出 JSON 或可打印的 HTML',
+      '<button class="btn" data-act="pick-scan-dir">更改目录</button>' +
+      '<button class="btn btn-primary" data-act="scan"' + (L.busy ? ' disabled' : '') + '>' + (L.busy ? '扫描中…' : '扫描') + '</button>') +
+
+    '<div class="group">' +
+      '<div class="card" style="margin-bottom:10px">' +
+        '<div class="row"><div class="row-main"><div class="row-title">数据目录</div>' +
+          '<div class="row-desc" style="font-family:var(--mono);font-size:11.5px;word-break:break-all">' + esc(L.dir || '—') + '</div></div>' +
+          '<span class="row-value">' + (L.courses.length ? (L.courses.length + ' 门 · ' + totalQ + ' 题') : '') + '</span>' +
+          '<button class="btn btn-sm" data-act="baseline"' + (L.courses.length ? '' : ' disabled') + '>设为基线</button>' +
+        '</div>' +
+        '<div class="row"><div class="row-main"><div class="row-title">自动发现新课程</div>' +
+          '<div class="row-desc">由主程序在后台监视数据目录，有新下载的课时主动通知界面并勾上；界面不自己定时扫描。</div></div>' +
+          '<label class="switch"><input type="checkbox" data-act="watch"' + (L.watch ? ' checked' : '') + '><span></span></label></div>' +
+      '</div>' +
+      '<div class="card">' + body + foot + '</div>' +
+    '</div>' +
+
+    (L.results ? group('提取结果', renderExtract(L.results)) : '') +
+  '</div>';
+}
+
+function renderExtract(list) {
+  if (!list.length) return '<div class="card">' + empty(ICON.doc, '没有提取到内容', '') + '</div>';
+  return list.map(function (c) {
+    if (c.error) {
+      return '<div class="card" style="margin-bottom:10px"><div class="row">' +
+        '<div class="row-main"><div class="row-title">' + esc(c.id) + '</div>' +
+        '<div class="row-desc is-bad">' + esc(c.error) + '</div></div></div></div>';
+    }
+    var qs = c.questions || [];
+    return '<div class="card" style="margin-bottom:10px">' +
+      '<div class="row"><div class="row-main">' +
+        '<div class="row-title">' + esc(c.title || c.id) + '</div>' +
+        '<div class="row-desc">' + esc(c.id) + ' · 共 ' + qs.length + ' 题' +
+          (c.listenCount ? ' · 听力 ' + c.listenCount : '') +
+          (c.missingCount ? ' · 缺失 ' + c.missingCount : '') + '</div>' +
+      '</div>' +
+      '<button class="btn btn-sm" data-act="dl" data-fmt="json" data-id="' + escAttr(c.id) + '">导出 JSON</button>' +
+      '<button class="btn btn-sm" data-act="dl" data-fmt="html" data-id="' + escAttr(c.id) + '">导出 HTML</button>' +
+      '</div>' +
+      (qs.length ? '<details class="more" style="padding:0 16px 12px"><summary>查看全部 ' + qs.length + ' 题</summary><div class="body">' +
+        qs.map(renderQuestion).join('') + '</div></details>' : '') +
+    '</div>';
+  }).join('') + (
+    '<div class="card"><div class="row">' +
+      '<div class="row-main"><div class="row-title">导出位置</div>' +
+        '<div class="row-desc" style="font-family:var(--mono);font-size:11.5px;word-break:break-all">' + esc(S.exp.dir || '—') + '</div></div>' +
+      expBadge() +
+      '<button class="btn btn-sm" data-act="pick-exp">浏览…</button>' +
+      '<button class="btn btn-sm" data-act="open-exp">打开文件夹</button>' +
+      '<button class="btn btn-sm" data-act="set-exp">更改</button>' +
+    '</div></div>'
+  );
+}
+
+/** 长题干/长答案（作文、续写）整段展开；普通选择题按行紧凑显示。 */
+function renderQuestion(q) {
+  var LONG = 200;
+  var long = (q.qt || '').length > LONG || (q.ans || '').length > LONG || (q.directions || []).length > 0;
+  if (long) {
+    var dirs = (q.directions || []).map(function (d) {
+      return '<div>' + esc(d.id) + '. ' + esc(d.text) + '</div>';
+    }).join('');
+    return '<div class="q-long">' +
+      '<div class="q-long-h"><span class="n">#' + esc(q.no) + '</span>' +
+        (q.type ? '<span class="tag">' + esc(q.type) + '</span>' : '') + '</div>' +
+      (q.qt ? '<div class="q-sec"><b>题干</b><div class="q-text">' + esc(q.qt) + '</div></div>' : '') +
+      (dirs ? '<div class="q-sec"><b>作答提示</b><div class="q-text">' + dirs + '</div></div>' : '') +
+      (q.ans ? '<div class="q-sec"><b>答案</b><div class="q-text is-ans">' + esc(q.ans) + '</div></div>' : '') +
+      (q.analysis ? '<div class="q-sec"><b>解析 / 原文</b><div class="q-text">' + esc(q.analysis) + '</div></div>' : '') +
+    '</div>';
+  }
+  var opts = (q.options || []).map(function (o) {
+    var hit = o.id === q.ans;
+    return '<div class="opt' + (hit ? ' is-correct' : '') + '"><span class="k">' + esc(o.id) + '</span><span class="v">' + esc(o.text) + '</span></div>';
+  }).join('');
+  return '<div class="q-long">' +
+    '<div class="q-long-h"><span class="n">#' + esc(q.no) + '</span>' +
+      (q.type ? '<span class="tag">' + esc(q.type) + '</span>' : '') +
+      (q.ans ? '<span class="tag is-ok" style="margin-left:auto"><span class="dot"></span>' + esc(q.ans) + '</span>' : '') + '</div>' +
+    '<div class="q-text">' + esc(q.qt) + '</div>' +
+    (opts ? '<div class="opt-list" style="margin-top:6px">' + opts + '</div>' : '') +
+    (q.analysis ? '<div class="q-sec"><b>原文</b><div class="q-text">' + esc(q.analysis) + '</div></div>' : '') +
+  '</div>';
+}
+
+/* ══ 页面：作文报告 ════════════════════════════════════════════════ */
+function pageReport() {
+  var r = S.report;
+  var body = r.busy
+    ? loadingRow('正在从客户端读取报告…')
+    : (r.text
+        ? '<div class="row"><div class="row-main"><div class="row-title">已提取</div>' +
+            '<div class="row-desc">' + r.chars + ' 字' + (r.txt ? ' · 已保存到导出目录' : '') + '</div></div>' +
+            '<button class="btn btn-sm" data-act="report-copy">复制正文</button>' +
+            '<button class="btn btn-sm" data-act="report-open">打开 HTML</button>' +
+            '<button class="btn btn-sm" data-act="report-folder">在文件夹中显示</button>' +
+          '</div><div class="row" style="padding:0 16px 14px"><pre class="pre" style="max-height:340px;width:100%">' + esc(r.text) + '</pre></div>'
+        : empty(ICON.doc, '还没有提取', '在客户端里打开那份作文报告，再回来点「提取」。'));
+
+  return '<div class="column">' +
+    head('作文报告', '把客户端里的批改报告导出成正文与可打印页面',
+      '<button class="btn btn-primary" data-act="report"' + (r.busy ? ' disabled' : '') + '>' +
+      (r.busy ? '提取中…' : '提取') + '</button>') +
+
+    '<div class="notice">' + ICON.info +
+      '<span>报告页要先用「启动客户端（调试模式）」拉起客户端再打开，否则读不到。<br>' +
+      '工具只在运行时摘掉遮罩、展开折叠区块，不写客户端任何文件。</span></div>' +
+
+    group('结果', '<div class="card">' + body + '</div>') +
+  '</div>';
+}
+
+/* ══ 页面：设置 ════════════════════════════════════════════════════ */
+function pageSettings() {
+  var keys = S.keys.list || [];
+  var themes = [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']];
+
+  var keyRows = keys.length
+    ? keys.map(function (k) {
+        return '<div class="row" style="min-height:38px">' +
+          '<div class="row-main"><span class="row-value is-mono" style="max-width:none;text-align:left;color:' +
+            (k.active ? 'var(--accent)' : 'var(--label)') + '">' + esc(k.masked) + '</span></div>' +
+          '<span class="tag">' + (k.builtin ? '内置' : '自定义') + '</span>' +
+          (k.active ? '<span class="tag is-ok"><span class="dot"></span>生效中</span>' : '') +
+          (k.builtin ? '' : '<button class="btn btn-sm btn-danger" data-act="key-del" data-k="' + escAttr(k.key) + '">删除</button>') +
+        '</div>';
+      }).join('')
+    : '<div class="row"><span class="row-desc">还没有读到密钥。</span></div>';
+
+  return '<div class="column">' +
+    head('设置', '客户端位置、作答参数、数据目录与密钥') +
+
+    group('客户端', '<div class="card">' +
+      '<div class="row"><div class="row-main"><div class="row-title">客户端程序</div>' +
+        '<div class="row-desc">程序会自动查找已安装的客户端。找不到就点「选择位置」手动指定，位置会记住。</div></div>' +
+        '<button class="btn btn-sm" data-act="pick-client">选择位置</button>' +
+        '<button class="btn btn-sm" data-act="launch">启动</button></div>' +
+      '<div class="row"><div class="row-main"><div class="row-title">安装包</div>' +
+        '<div class="row-desc">' + (S.installer.count
+          ? ('已下载 ' + S.installer.count + ' 个，共 ' + S.installer.totalMb + ' MB。装完就没用了。')
+          : '没有需要清理的安装包。') + '</div></div>' +
+        '<button class="btn btn-sm' + (S.installer.count ? ' btn-danger' : '') + '" data-act="clear-installer"' +
+        (S.installer.count ? '' : ' disabled') + '>清理</button></div>' +
+    '</div>') +
+
+    group('作答', '<div class="card">' +
+      '<div class="row"><div class="row-main"><div class="row-title">默认方式</div>' +
+        '<div class="row-desc">DOM 直连更快更准，但客户端必须由本工具以调试模式启动。</div></div>' +
+        '<div class="seg" data-seg="engine2">' +
+          '<button data-act="engine" data-v="dom"' + (S.engine === 'dom' ? ' class="is-on"' : '') + '>DOM</button>' +
+          '<button data-act="engine" data-v="ocr"' + (S.engine === 'ocr' ? ' class="is-on"' : '') + '>屏幕识别</button>' +
+        '</div></div>' +
+      '<div class="row"><div class="row-main"><div class="row-title">检查间隔</div>' +
+        '<div class="row-desc">DOM 与屏幕识别各自独立。DOM 1 秒、识别 20 秒是合适的起点。</div></div>' +
+        '<div class="row-value is-mono" style="max-width:none">' + S.ivDom + 's / ' + S.ivOcr + 's</div>' +
+        '<button class="btn btn-sm" data-act="edit-iv">修改</button></div>' +
+    '</div>') +
+
+    group('导出与数据', '<div class="card">' +
+      '<div class="row"><div class="row-main"><div class="row-title">导出位置</div>' +
+        '<div class="row-desc" style="font-family:var(--mono);font-size:11.5px;word-break:break-all">' +
+        esc(S.exp.dir || '—') + '</div></div>' +
+        expBadge() +
+        '<button class="btn btn-sm" data-act="pick-exp">浏览…</button>' +
+        '<button class="btn btn-sm" data-act="open-exp">打开</button>' +
+        '<button class="btn btn-sm" data-act="set-exp">更改</button></div>' +
+    '</div>') +
+
+    group('抓取答案', '<div class="card">' +
+      '<div class="row"><div class="row-main"><div class="row-title">下载时收录答案</div>' +
+        '<div class="row-desc' + (S.mc.hostsStale ? ' is-warn' : '') + '" id="mcState">' +
+        (S.mc.hostsStale ? '上次没还原干净，点开关关掉再打开即可恢复。'
+          : (S.mc.running ? '运行中。客户端下载课程时会把答案解析出来并入题库。' : '开启后重启客户端，再打开或下载课程。')) +
+        '</div></div>' +
+        '<label class="switch"><input type="checkbox" data-act="mc-toggle"' + (S.mc.running ? ' checked' : '') + '><span></span></label></div>' +
+      '<div class="row"><div class="row-main"><div class="row-title">已收录</div>' +
+        '<div class="row-desc" id="mcLive">本轮实时 ' + S.mc.live + ' 条，尚未并入题库' +
+          (S.mc.words ? ' · PK 词库 ' + S.mc.words + ' 词' : '') + '</div></div>' +
+        '<div class="row-value is-mono" id="mcVal">' + S.mc.answers + ' 条</div></div>' +
+      '<details class="more" data-k="mc-ans" style="padding:0 16px 14px"><summary>查看抓到的答案</summary>' +
+        '<div class="body"><pre class="console mc-ans" id="mcAns"></pre></div></details>' +
+      '<details class="more" data-k="mc-log" style="padding:0 16px 14px"><summary>诊断日志</summary>' +
+        '<div class="body"><pre class="console" id="mcLog"></pre></div></details>' +
+      '<details class="more" data-k="mc-files" style="padding:0 16px 14px"><summary>已缓存的课程文件</summary>' +
+        '<div class="body"><pre class="console" id="mcFiles"></pre></div></details>' +
+      '<div class="row"><div class="row-main"><div class="row-title">清理</div>' +
+        '<div class="row-desc">清空只删抓来的答案，不动客户端课程，也不动扫描出来的题库。</div></div>' +
+        '<button class="btn btn-sm" data-act="mc-cache">清理课程缓存</button>' +
+        '<button class="btn btn-sm btn-danger" data-act="mc-clear">清空答案</button></div>' +
+    '</div>') +
+
+    group('密钥', '<div class="card">' +
+      '<div class="row"><div class="row-main"><div class="row-title">当前密钥</div>' +
+        '<div class="row-desc">' + (S.keys.count ? ('共 ' + S.keys.count + ' 个，标蓝的是正在生效的。') : '正在读取…') + '</div></div>' +
+        '<button class="btn btn-sm" data-act="key-add">添加</button></div>' +
+      keyRows +
+      '<div class="row-foot"><span class="hint">突然解密失败时，按顺序试：</span>' +
+        '<button class="btn btn-sm" data-act="key-discover">① 从客户端文件查找</button>' +
+        '<button class="btn btn-sm" data-act="key-hunt">② 运行态查找</button>' +
+        '<button class="btn btn-sm" data-act="key-dump">③ 导出客户端资源</button></div>' +
+    '</div>') +
+
+    group('外观', '<div class="card"><div class="row"><div class="row-main"><div class="row-title">主题</div>' +
+      '<div class="row-desc">跟随系统会随 Windows 的深色模式切换。</div></div>' +
+      '<div class="seg" data-seg="theme">' + themes.map(function (t) {
+        return '<button data-act="theme" data-v="' + t[0] + '"' + (S.theme === t[0] ? ' class="is-on"' : '') + '>' + t[1] + '</button>';
+      }).join('') + '</div></div></div>') +
+
+    group('关于', '<div class="card">' +
+      '<div class="row"><div class="row-main"><div class="row-title">版本</div></div>' +
+        '<div class="row-value is-mono">' + esc(window.__APP_VER ? 'v' + window.__APP_VER : '—') + '</div></div>' +
+      '<div class="row"><div class="row-main"><div class="row-title">数据目录</div>' +
+        '<div class="row-desc" style="font-family:var(--mono);font-size:11.5px">%LOCALAPPDATA%\\TxwExtract</div></div></div>' +
+      '<div class="row"><div class="row-main"><div class="row-title">说明</div>' +
+        '<div class="row-desc">只读取和解密客户端数据，不修改客户端文件，不注册系统代理。仅供个人学习与复习使用。</div></div>' +
+        '<button class="btn btn-sm" data-act="help">使用说明</button></div>' +
+    '</div>') +
+  '</div>';
+}
+
+/* ── 渲染 ───────────────────────────────────────────────────────────── */
+var PAGES = {
+  answers: pageAnswers, auto: pageAuto, library: pageLibrary,
+  report: pageReport, settings: pageSettings
+};
+
+function render() {
+  /* 记住哪些折叠块是展开的：重渲染（轮询刷新）不该把用户正在看的日志/答案收起来。 */
+  var opened = [];
+  document.querySelectorAll('details[data-k]').forEach(function (d) { if (d.open) opened.push(d.dataset.k); });
+
+  document.getElementById('content').innerHTML = (PAGES[S.page] || pageAnswers)();
+
+  if (opened.length) {
+    opened.forEach(function (k) {
+      var d = document.querySelector('details[data-k="' + k + '"]');
+      if (d) d.open = true;
+    });
+  }
+  document.querySelectorAll('#nav .nav-item').forEach(function (b) {
+    b.classList.toggle('is-on', b.dataset.page === S.page);
+  });
+  var lg = document.getElementById('autoLog');
+  if (lg) lg.scrollTop = lg.scrollHeight;
+  fillMcPanels(true);        // DOM 刚重建，必须无条件回填
+}
+
+function setPage(p) {
+  if (!PAGES[p]) p = 'answers';
+  S.page = p;
+  location.hash = p;
+  render();
+  if (p === 'auto') { pollAuto(); loadWindows(); }
+  if (p === 'library') { if (!S.lib.scanned) doScan(); }
+  if (p === 'settings') { loadKeys(); loadInstaller(); refreshMc(); }
+}
+
+/* ══ 动作 ═════════════════════════════════════════════════════════ */
+
+/* 后端返回的是一份已转义的完整 HTML 文档，用 iframe srcdoc 隔离展示。
+   属性值仍要再过一次 escAttr —— 这里拼的是属性位，不是文本位。 */
+function showSourceDoc(html) {
+  mask('<div class="modal is-wide" style="width:min(920px,94vw)">' +
+    '<div class="modal-head">题库源文件（解密后）</div>' +
+    '<div class="modal-body" style="padding:0">' +
+      '<iframe class="src-frame" srcdoc="' + escAttr(html) + '"></iframe>' +
+    '</div>' +
+    '<div class="modal-foot"><button class="btn" data-act="close-modal">关闭</button></div>' +
+  '</div>');
+}
+
+/* 对答案 */
+async function doMatch() {
+  var paper = (document.getElementById('paper') || {}).value || '';
+  S.bank.paper = paper;
+  if (!paper.trim()) { toast('先把题目粘进来', 'err'); return; }
+  S.bank.busy = true; S.bank.err = '';
+  render();
+  try {
+    var j = await api('/api/bank/answer', { dir: S.lib.dir, paper: paper }, 120000);
+    if (j.ok === false) { S.bank.err = j.msg || '匹配失败'; S.bank.questions = null; }
+    else { S.bank.questions = j.questions || []; S.bank.bankCount = j.bankCount || 0; }
+    try { localStorage.setItem('txw_bankPaper', paper); } catch (e) {}
+  } catch (e) {
+    S.bank.err = e.message;
+  }
+  S.bank.busy = false;
+  render();
+}
+
+async function doOcr() {
+  var inp = document.createElement('input');
+  inp.type = 'file';
+  inp.accept = 'image/*';
+  inp.onchange = async function () {
+    var f = inp.files && inp.files[0];
+    if (!f) return;
+    toast('正在识别图片…');
+    var b64 = await new Promise(function (res) {
+      var r = new FileReader();
+      r.onload = function () { res(String(r.result)); };
+      r.readAsDataURL(f);
+    });
+    try {
+      var j = await api('/api/ocr', { base64: b64 }, 120000);
+      if (j.ok === false) { toast(j.msg || '识别失败', 'err'); return; }
+      var t = document.getElementById('paper');
+      var cur = t.value.trim();
+      t.value = (cur ? cur + '\n\n' : '') + (j.joined || '');
+      S.bank.paper = t.value;
+      try { localStorage.setItem('txw_bankPaper', t.value); } catch (e) {}
+      toast('识别到 ' + (j.count || 0) + ' 行，确认后点「开始对答案」');
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  inp.click();
+}
+
+/* 课程库
+ * 职责边界：界面只负责「取数据 + 呈现 + 勾选状态」。
+ * 「目录里有没有新到课程」由后端 CourseWatchService 判定并主动推 scan-changed 事件，
+ * 这里**不设定时器、不比对 mtimeMs、不重复算 isNew**（isNew 是后端按 baseline 算好返回的）。 */
+async function doScan(opts) {
+  var quiet = !!(opts && opts.quiet);       // 后端推送触发的刷新：不闪「扫描中」
+  var newIds = (opts && opts.newIds) || [];
+  if (!quiet) { S.lib.busy = true; S.lib.err = ''; if (S.page === 'library') render(); }
+  try {
+    var j = await api('/api/scan', { dir: S.lib.dir }, 180000);
+    if (j.ok === false) {
+      S.lib.err = j.msg;
+      if (!quiet) toast(j.msg, 'err');
+    } else {
+      var first = !S.lib.scanned;
+      S.lib.courses = j.courses || [];
+      S.lib.dir = j.dir || S.lib.dir;
+      S.lib.scanned = true;
+      if (first) {
+        /* 首次扫描把「新 + 可解」的课程预先勾上：下载完回来直接点提取就行。
+           只在第一次做，之后不覆盖用户自己的选择。判据全用后端给的 c.isNew。 */
+        S.lib.sel = {};
+        S.lib.courses.forEach(function (c) { if (c.isNew && c.extractable) S.lib.sel[c.id] = true; });
+      } else if (newIds.length) {
+        /* 后端说这几门是新到的 → 只把其中可提取的勾上；不碰用户已有的其他选择。 */
+        var added = 0;
+        S.lib.courses.forEach(function (c) {
+          if (c.extractable && newIds.indexOf(c.id) >= 0) { S.lib.sel[c.id] = true; added++; }
+        });
+        if (added) toast('发现 ' + added + ' 门新课程，已勾选');
       }
     }
-    h+='<tr><td>'+q.no+'</td>'
-      +'<td>'+escSrv(q.qt)+optsHtml+'</td>'
-      +'<td><span class="'+cls+'">'+escSrv(q.conf)+'</span></td>'
-      +'<td>'+(q.src?'<span class="badge listen">'+escSrv(q.src)+'</span><br><span style="font-size:12px;color:var(--sub)">'+escSrv(q.srcQt)+'</span>':'-')
-      +(q.srcFile?'<br><a class="src-link" href="javascript:void(0)" data-f="'+escAttr(q.srcFile)+'" onclick="srcOpen(this)">查看源文件 ↗</a>':'')+'</td>'
-      +'<td>'+(q.ans?escSrv(q.ans)+(q.bankAnsText?' <span style="color:var(--new)">('+escSrv(q.bankAnsText)+')</span>':''):'-')+'</td>'
-      +'<td style="min-width:170px">'+ansCell+'</td></tr>';
-  }
-  h+='</tbody></table></div>';
-  document.getElementById('bankResult').innerHTML=h;
+  } catch (e) { if (!quiet) toast(e.message, 'err'); }
+  S.lib.busy = false;
+  if (S.page === 'library') render();
 }
-// ---- OCR ----
-let ocrBase64 = null;
-function ocrSelect(){ document.getElementById('ocrFile').click(); }
-function ocrDragOver(e){ e.preventDefault(); const d=document.getElementById('ocrDrop'); if(d)d.classList.add('drag'); }
-function ocrDragLeave(e){ const d=document.getElementById('ocrDrop'); if(d)d.classList.remove('drag'); }
-function ocrDrop(e){ e.preventDefault(); const d=document.getElementById('ocrDrop'); if(d)d.classList.remove('drag'); const f=e.dataTransfer.files&&e.dataTransfer.files[0]; if(f) ocrLoadFile(f); }
-function ocrOnChange(e){ const f=e.target.files&&e.target.files[0]; if(f) ocrLoadFile(f); }
-function ocrLoadFile(f){
-  if(!f.type||!f.type.startsWith('image/')){ toast('请选择图片文件(PNG/JPG)','err'); return; }
-  if(f.size>30*1024*1024){ toast('图片太大(>30MB),请压缩后再试','err'); return; }
-  const r=new FileReader();
-  r.onload=()=>{
-    ocrBase64=r.result;
-    const prev=document.getElementById('ocrPreview');
-    prev.src=r.result; prev.style.display='inline-block';
-    document.getElementById('ocrHint').style.display='none';
-    document.getElementById('ocrRunBtn').disabled=false;
-    document.getElementById('ocrStatus').textContent='已选择: '+f.name+' · '+Math.round(f.size/1024)+' KB · 准备就绪';
-  };
-  r.readAsDataURL(f);
+
+/** 后端 CourseWatchService 推来的事件：变了就重新取一次数据，然后渲染。 */
+function onScanChanged(d) {
+  if (!d) return;
+  if (d.dir && d.dir !== S.lib.dir) return;    // 目录已被用户改过，旧事件作废
+  doScan({ quiet: true, newIds: d.newIds || [] });
 }
-async function ocrRun(){
-  if(!ocrBase64){ toast('请先选择图片','err'); return; }
-  const btn=document.getElementById('ocrRunBtn'); btn.disabled=true;
-  document.getElementById('ocrStatus').textContent='OCR 识别中…（首次调用约 2-5 秒,请勿关闭页面）';
-  try{
-    const r=await fetch('/api/ocr',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({base64:ocrBase64})});
-    const j=await r.json();
-    if(!j.ok){ toast('识别失败: '+j.msg,'err'); document.getElementById('ocrStatus').textContent='识别失败: '+j.msg; return; }
-    const ta=document.getElementById('bankPaper');
-    ta.value=j.joined;
-    try{ localStorage.setItem('txw_bankPaper',j.joined); }catch(_){}
-    document.getElementById('ocrStatus').textContent='识别完成: '+j.count+' 行 · 已自动填入并触发匹配';
-    toast('识别完成 '+j.count+' 行,自动匹配中','ok');
-    bankMatch();
-  }catch(e){
-    toast('识别失败: '+e.message,'err');
-    document.getElementById('ocrStatus').textContent='识别失败: '+e.message;
-  } finally { btn.disabled=false; }
+
+/** 开/关后台监视。目录必须一并交给后端：服务按目录持有快照，只改界面上的 dir 等于继续盯旧目录。 */
+async function setWatch(on, silent) {
+  try {
+    var wj = await api('/api/scan/watch',
+      { enabled: on ? 1 : 0, dir: S.lib.dir, intervalMs: 12000 }, 15000);
+    if (wj.ok === false) { toast(wj.msg || '设置失败', 'err'); S.lib.watch = false; render(); return false; }
+    S.lib.watch = !!wj.enabled;
+    if (!silent) toast(wj.enabled ? '已开启后台监视' : '已关闭后台监视');
+  } catch (er) { S.lib.watch = false; toast(er.message, 'err'); }
+  render();
+  return S.lib.watch;
 }
-// ---- 自动回答 ----
-let autoTimer = null;
-// 答题路径（两条路径相互独立）：持久化用户选择，默认 DOM 直连
-let __autoPath = (function(){ try{ return localStorage.getItem('txw_autoPath')==='ocr'?'ocr':'dom'; }catch(_){ return 'dom'; } })();
-function engineMode(){ return __autoPath; }
-function setPath(p){
-  __autoPath = (p==='ocr')?'ocr':'dom';
-  try{ localStorage.setItem('txw_autoPath', __autoPath); }catch(_){ }
-  document.getElementById('pathDom').classList.toggle('sel', __autoPath==='dom');
-  document.getElementById('pathOcr').classList.toggle('sel', __autoPath==='ocr');
-  document.getElementById('pathDomPanel').style.display = __autoPath==='dom' ? '' : 'none';
-  document.getElementById('pathOcrPanel').style.display = __autoPath==='ocr' ? '' : 'none';
-  // 恢复该路径已保存的间隔偏好：localStorage 优先，其次后端 config 已载入的值，最后才是内置默认
-  // （旧版这里硬编码 '2'/'20'，会在 WebView2 缓存被清后把用户已保存的间隔顶掉，且与 minConf 的回退口径不一致）
-  const iv=ivInput(); if(iv){
-    let v=null; try{ v=localStorage.getItem('txw_iv_'+iv.id); }catch(_){ }
-    const back=(window.__ivBackend&&window.__ivBackend[__autoPath]!==undefined)?window.__ivBackend[__autoPath]:IV_DEF[__autoPath];
-    iv.value = v || String(back);
-  }
-  if(__autoPath==='ocr') autoRefresh();
+
+async function doExtract() {
+  var ids = Object.keys(S.lib.sel).filter(function (k) { return S.lib.sel[k]; });
+  if (!ids.length) { toast('先勾选课程', 'err'); return; }
+  toast('正在解密 ' + ids.length + ' 门课程…');
+  try {
+    var j = await api('/api/extract', { dir: S.lib.dir, ids: ids }, 300000);
+    if (j.ok === false) { toast(j.msg || '提取失败', 'err'); return; }
+    S.lib.results = j.courses || [];
+    var bad = S.lib.results.filter(function (c) { return c.error; });
+    if (bad.length) toast(bad.length + ' 门失败：' + bad[0].error.slice(0, 60), 'err');
+    render();
+  } catch (e) { toast(e.message, 'err'); }
 }
-async function autoRefresh(){
-  const sel=document.getElementById('autoWin');
-  const old=sel.value;
-  sel.innerHTML='<option value="">加载中…</option>';
-  try{
-    const r=await fetch('/api/auto/windows'); const j=await r.json();
-    sel.innerHTML='<option value="">— 请选择目标窗口 —</option>';
-    (j.windows||[]).forEach(w=>{
-      const opt=document.createElement('option');
-      opt.value=w.title;
-      opt.textContent=w.title+(w.pid?'  [PID '+w.pid+']':'');
-      sel.appendChild(opt);
+
+/** 下载：Blob 触发 WebView2 的 DownloadStarting，后端固定落到导出目录，再回读真实路径。
+ *  回读必须校验文件名——后端 last 是"最近一次导出"，直接采信会把上一次的旧路径报给用户。 */
+function dl(id, fmt) {
+  var c = (S.lib.results || []).find(function (x) { return x.id === id; });
+  if (!c) { toast('找不到这门课程的数据，请重新提取', 'err'); return; }
+  var name = id + (fmt === 'json' ? '.json' : '.html');
+  var text = fmt === 'json' ? JSON.stringify(c, null, 2) : courseToHtml(c);
+  var blob = new Blob([text], { type: fmt === 'json' ? 'application/json' : 'text/html' });
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(function () { URL.revokeObjectURL(url); }, 20000);
+
+  var stem = name.replace(/\.[^.]+$/, '');
+  var tries = 0;
+  (function poll() {
+    tries++;
+    api('/api/download/last', {}, 2500).then(function (j) {
+      if (j && j.ok && j.last) {
+        var base = String(j.last).split(/[\\/]/).pop() || '';
+        // 同名已存在时后端会加 (1)(2)，所以按前缀比对；到第 4 次还不同名就认为不会再来了
+        if (base === name || base.indexOf(stem) === 0 || tries >= 4) { showSaved(j.last); return; }
+      }
+      if (tries < 6) setTimeout(poll, 180);
+      else showSaved('');
+    }).catch(function () {
+      if (tries < 6) setTimeout(poll, 180);
+      else showSaved('');
     });
-    // 默认选中天学网【客户端】窗口：标题含“天学网”且排除工具自身的 WebUI（标题含“答案提取”）
-    if(!old){
-      const opts=[...sel.options];
-      const hit=opts.find(o=>/天学网/i.test(o.textContent) && !/答案提取/i.test(o.textContent));
-      if(hit){ sel.value=hit.value; toast('已自动选中: '+hit.textContent,'ok'); }
-    } else { sel.value=old; }
-  }catch(e){ toast('刷新窗口列表失败: '+e.message,'err'); }
+  })();
 }
-async function autoLaunch(){
-  // 两种引擎共用：未检测到客户端时都要触发自动下载安装（后端以 needInstall 标记）
-  const dom = engineMode()==='dom';
-  const r=await fetch(dom?'/api/auto/launchdom':'/api/auto/launch',{method:'POST'}); const j=await r.json();
-  if(j.ok){
-    toast(j.msg,'ok');
-    // DOM 模式：由本工具以调试模式启动客户端
-    if(dom) toast('客户端正以调试模式启动，稍后点【开始自动回答】','ok');
-  } else if(j.needInstall){
-    // 首次使用：自动下载并安装到用户自选目录（与程序分立）
-    toast('未检测到客户端，正在准备自动安装向导…','ok');
-    try{ await __call('/api/auto/install', {}); }catch(e){ toast('发起安装失败: '+e.message,'err'); }
-  } else { toast(j.msg,'err'); }
-  setTimeout(()=>autoRefresh(), 4000);
+
+/* 落点提示：说清文件在哪，并给三个能直接点的动作。路径只存在状态里，不进属性（避免截断）。 */
+var TIMER_SAVED = null;
+function showSaved(fullPath) {
+  S.exp.last = fullPath || '';
+  closeSaved();
+  var file = fullPath ? (String(fullPath).split(/[\\/]/).pop() || '') : '';
+  var dir = fullPath ? String(fullPath).replace(/[\\/][^\\/]+$/, '') : (S.exp.dir || '');
+  var box = document.createElement('div');
+  box.id = 'saved';
+  box.className = 'saved';
+  box.innerHTML =
+    '<div class="saved-t">' + (file ? '已保存' : '已开始下载') + '</div>' +
+    '<div class="saved-p">' + esc(file || dir || '导出文件夹') + '</div>' +
+    '<div class="saved-ops">' +
+      '<button class="btn btn-sm" data-act="saved-open">打开文件夹</button>' +
+      '<button class="btn btn-sm" data-act="saved-copy">复制路径</button>' +
+      '<button class="btn btn-sm" data-act="saved-close">知道了</button>' +
+    '</div>';
+  document.body.appendChild(box);
+  TIMER_SAVED = setTimeout(closeSaved, 20000);
 }
-// 手动自选客户端位置（写入配置，下次自动使用）
-async function pickClientDir(){
-  try{
-    const j=await __call('/api/auto/pickdir', {});
-    toast(j.msg, j.ok?'ok':'err');
-  }catch(e){ toast('选择位置失败: '+e.message,'err'); }
+function closeSaved() {
+  clearTimeout(TIMER_SAVED);
+  var box = document.getElementById('saved');
+  if (box && box.parentNode) box.parentNode.removeChild(box);
 }
-async function autoStart(){
-  const dom = engineMode()==='dom';
-  const sel=document.getElementById('autoWin');
-  const win=sel.value;
-  if(!dom && !win){ toast('请先选择目标窗口（客户端打开后点【刷新窗口】）','err'); return; }
-  const intervalMs=ivMs();
-  const minConf=document.getElementById('minConf').value;
-  const dir=document.getElementById('dir').value.trim()||curDir;
-  document.getElementById('autoStartBtn').disabled=true;
-  document.getElementById('autoStopBtn').disabled=false;
-  toast(dom?'开始自动回答（DOM 直连 · 无需选窗口）':'开始自动回答（点击后请在客户端中确认开始测试）','ok');
-  const r=await fetch('/api/auto/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:win,proc:'',intervalMs,minConf,dir,engine:dom?'dom':'ocr'})});
-  const j=await r.json();
-  if(!j.ok){
-    document.getElementById('autoStartBtn').disabled=false; document.getElementById('autoStopBtn').disabled=true;
-    if(j.needInstall){
-      // 未装客户端：引导自动下载安装（与「启动客户端」同一套后端流程）
-      toast('未检测到客户端，正在准备自动安装向导…','ok');
-      try{ await __call('/api/auto/install', {}); }catch(e){ toast('发起安装失败: '+e.message,'err'); }
-    } else { toast(j.msg,'err'); }
+
+/* 复制。两条通道，顺序很重要：
+   ① 先走同步的 execCommand —— 它仍在点击手势内，WebView2 里最可靠；
+   ② 失败再试 navigator.clipboard —— 它可能被权限拒绝，也可能**既不 resolve 也不 reject**
+      （在等用户授权），所以必须带超时，否则点了「复制」什么都没有、也不报错。 */
+function copyText(text, okMsg) {
+  var s = String(text == null ? '' : text);
+  if (!s) { toast('没有可复制的内容', 'warn'); return; }
+  var msg = okMsg || '已复制';
+  var done = false;
+  var report = function (good) {
+    if (done) return;
+    done = true;
+    toast(good ? msg : '复制失败，请手动选中文本', good ? '' : 'err');
+  };
+
+  try {
+    var ta = document.createElement('textarea');
+    ta.value = s;
+    ta.style.cssText = 'position:fixed;top:-1000px;left:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = document.execCommand('copy');
+    if (ta.parentNode) ta.parentNode.removeChild(ta);
+    if (ok) { report(true); return; }
+  } catch (e) { /* 继续试异步通道 */ }
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    var timer = setTimeout(function () { report(false); }, 1500);
+    try {
+      navigator.clipboard.writeText(s).then(
+        function () { clearTimeout(timer); report(true); },
+        function () { clearTimeout(timer); report(false); });
+      return;
+    } catch (e) { clearTimeout(timer); }
+  }
+  report(false);
+}
+
+function courseToHtml(c) {
+  var qs = (c.questions || []);
+  var rows = qs.map(function (q) {
+    var opts = (q.options || []).map(function (o) {
+      return '<div class="' + (o.id === q.ans ? 'ok' : '') + '">' + esc(o.id) + '. ' + esc(o.text) + (o.id === q.ans ? ' ✓' : '') + '</div>';
+    }).join('');
+    return '<tr><td>' + esc(q.no) + '</td><td>' + esc(q.type || '') + '</td><td>' + esc(q.qt) + '</td>' +
+      '<td>' + opts + '</td><td class="ans">' + esc(q.ans) + '</td><td>' + esc(q.analysis) + '</td></tr>';
+  }).join('');
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>' + esc(c.title || c.id) + '</title>' +
+    '<style>body{font-family:-apple-system,"Segoe UI","Microsoft YaHei UI",sans-serif;margin:32px;color:#1d1d1f;line-height:1.6}' +
+    'h1{font-size:20px;margin:0 0 4px}p.sub{color:#6e6e73;font-size:12px;margin:0 0 20px}' +
+    'table{width:100%;border-collapse:collapse;font-size:13px}th,td{border-bottom:1px solid #e5e5ea;padding:8px 6px;text-align:left;vertical-align:top}' +
+    'th{color:#6e6e73;font-weight:500;font-size:12px}.ok{color:#1d9b48}.ans{font-weight:600;white-space:pre-wrap}' +
+    '@media print{body{margin:12mm}}</style></head><body>' +
+    '<h1>' + esc(c.title || c.id) + '</h1>' +
+    '<p class="sub">' + esc(c.id) + ' · 共 ' + qs.length + ' 题 · 导出时间 ' + new Date().toLocaleString('zh-CN') + '</p>' +
+    '<table><thead><tr><th>题号</th><th>题型</th><th>题干</th><th>选项</th><th>答案</th><th>解析/原文</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+    '</body></html>';
+}
+
+/* 自动作答 */
+async function loadWindows() {
+  if (S.engine !== 'ocr') return;
+  try {
+    var j = await api('/api/auto/windows', {}, 20000);
+    S.wins = j.windows || [];
+    setConn(S.wins.length ? 'ok' : 'hidden');
+    if (!S.win) {
+      var hit = S.wins.find(function (w) { return /天学网/.test(w.title) && !/答案提取/.test(w.title); });
+      if (hit) S.win = hit.title;
+    }
+    if (S.page === 'auto') render();
+  } catch (e) { /* 忽略 */ }
+}
+
+async function doLaunch() {
+  var dom = S.engine === 'dom';
+  try {
+    var j = await api(dom ? '/api/auto/launchdom' : '/api/auto/launch', {}, 30000);
+    if (j.ok) {
+      toast(j.msg || '已启动');
+      setTimeout(loadWindows, 4000);
+    } else if (j.needInstall) {
+      toast('没检测到客户端，正在准备安装…');
+      await api('/api/auto/install', {}, 20000);
+    } else toast(j.msg || '启动失败', 'err');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function doStart() {
+  var dom = S.engine === 'dom';
+  var sel = document.getElementById('winSel');
+  var win = sel ? sel.value : S.win;
+  if (!dom && !win) { toast('先选目标窗口', 'err'); return; }
+
+  var ivInput = document.getElementById('iv');
+  var sec = ivInput ? parseFloat(ivInput.value) : (dom ? S.ivDom : S.ivOcr);
+  if (!(sec > 0)) sec = dom ? 1 : 20;
+  /* 输入框的 min 只约束微调箭头，手打 0.1 照样能进去 —— 到这里必须再夹一次，
+     否则一秒几十次轮询会把客户端压垮。 */
+  var floor = dom ? 1 : 5;
+  if (sec < floor) { sec = floor; if (ivInput) ivInput.value = String(floor); }
+  if (sec > 120) { sec = 120; if (ivInput) ivInput.value = '120'; }
+  if (dom) S.ivDom = sec; else S.ivOcr = sec;
+  var intervalMs = Math.round(sec * 1000);
+
+  try {
+    var j = await api('/api/auto/start', {
+      title: win || '', proc: '', intervalMs: intervalMs,
+      minConf: S.conf.minConf, dir: S.lib.dir, engine: dom ? 'dom' : 'ocr'
+    }, 30000);
+
+    if (!j.ok) {
+      if (j.needInstall) {
+        toast('没检测到客户端，正在准备安装…');
+        await api('/api/auto/install', {}, 20000);
+      } else toast(j.msg || '启动失败', 'err');
+      return;
+    }
+    if (j.needClientRestart) toast('已开始，但客户端在接管前已启动：请完全退出后重新打开，否则抓取不可靠', 'err');
+    else toast(j.msg || '已开始');
+    await pollAuto();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function doStop() {
+  try {
+    await api('/api/auto/stop', {}, 20000);
+    toast('已停止');
+    await pollAuto();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function pollAuto() {
+  if (TIMER_AUTO) { clearTimeout(TIMER_AUTO); TIMER_AUTO = null; }
+  var j;
+  try {
+    j = await api('/api/auto/status', {}, 8000);
+    if (j.ok === false) throw new Error(j.msg || '读取状态失败');
+  } catch (e) {
+    TIMER_AUTO = setTimeout(pollAuto, 3000);
     return;
   }
-  autoPoll();
-}
-async function autoStop(){
-  document.getElementById('autoStartBtn').disabled=false;
-  document.getElementById('autoStopBtn').disabled=true;
-  const r=await fetch('/api/auto/stop',{method:'POST'});
-  toast('已请求停止','ok');
-  autoPoll();
-}
-async function autoPoll(){
-  try{
-    const r=await fetch('/api/auto/status'); const j=await r.json();
-    document.getElementById('autoLog').textContent=(j.log||[]).join('\n')||'(未开始)';
-    const dur=j.startedAt?((Date.now()-j.startedAt)/1000).toFixed(0)+'s':'';
-    const eng=j.engine==='dom'?'DOM直连':(j.engine==='ocr'?'OCR':'');
-    const pages=j.pages?(' · 翻页 '+j.pages):'';
-    const pkw=(j.pkWords!=null&&j.engine==='dom')?(' · PK词库 '+(j.pkWords?(j.pkWords+' 词'):'待抓取')):'';
-    document.getElementById('autoStat').textContent=j.running
-      ?('运行中'+(eng?'['+eng+']':'')+' · 第 '+j.round+' 轮 · 已点击 '+j.clicked+pages+pkw+' · '+dur)
-      :(j.round||j.endDetected?('已停止'+(j.endDetected?'(检测到成绩页✅)':'')+' · 共 '+j.round+' 轮 · 点击 '+j.clicked+pages+pkw+' · '+dur):'');
-    const pv=(j.preview||[]).map(l=>l.t).join('\n');
-    document.getElementById('autoPreview').textContent=pv||'(暂无)';
-    if(autoTimer) clearTimeout(autoTimer);
-    autoTimer=setTimeout(autoPoll, 1000);
-  }catch(e){ if(autoTimer) clearTimeout(autoTimer); autoTimer=setTimeout(autoPoll, 3000); }
-}
-// ---- 抓包拉题库（下载接管，与自动回答页「无痕下载接管」共用 /api/mc/*）----
-let capMcTimer=null;
-async function capMcStart(){ const r=await fetch('/api/mc/start',{method:'POST'}); const j=await r.json(); toast(j.msg, j.ok?'ok':'err'); capMcRefresh(); if(!capMcTimer) capMcTimer=setInterval(capMcRefresh,3000); }
-async function capMcStop(){ const r=await fetch('/api/mc/stop',{method:'POST'}); const j=await r.json(); toast(j.msg, j.ok?'ok':'err'); capMcRefresh(); }
-async function capMcCache(){ if(!confirm('确认删除课程缓存 flipbooks？删除后重新打开课程会自动重新下载。')) return; const r=await fetch('/api/mc/cache',{method:'POST'}); const j=await r.json(); toast(j.msg, j.ok?'ok':'err'); }
-async function capMcClear(){ if(!confirm('确认清空已抓取的题库答案缓存？该操作不可恢复（不影响客户端课程缓存与扫描题库）。')) return; const r=await fetch('/api/mc/clear',{method:'POST'}); const j=await r.json(); toast(j.msg, j.ok?'ok':'err'); capMcRefresh(); }
-async function capMcRefresh(){
-  try{
-    const r=await fetch('/api/mc/status'); const j=await r.json();
-    if(!j.ok) return;
-    document.getElementById('capStatus').textContent = (j.running? '接管中' : '未运行') + ` · 缓存答案 ${j.answers} 条` + (j.words ? ` · PK词库 ${j.words} 词` : '');
-    syncMcMetrics(j);
-    document.getElementById('capLog').textContent = j.log || '(日志为空)';
-    const ar=await fetch('/api/mc/answers'); const a=await ar.json();
-    document.getElementById('capAnswers').textContent = Array.isArray(a)&&a.length ? a.map((x,i)=>`${i+1}. 【${(x.qt||'').slice(0,90)}】\n   → ${x.ans}`).join('\n') : '(暂无答案；下载课程后自动生成)';
-  }catch(e){}
-}
-// ---- 假私有云（minicloud） ----
-let mcTimer=null;
-async function mcStart(){ const r=await fetch('/api/mc/start',{method:'POST'}); const j=await r.json(); toast(j.msg, j.ok?'ok':'err'); mcRefresh(); if(!mcTimer) mcTimer=setInterval(mcRefresh,3000); }
-async function mcStop(){ const r=await fetch('/api/mc/stop',{method:'POST'}); const j=await r.json(); toast(j.msg, j.ok?'ok':'err'); mcRefresh(); }
-async function mcCache(){ if(!confirm('确认删除课程缓存 flipbooks？删除后重新打开课程会自动重新下载。')) return; const r=await fetch('/api/mc/cache',{method:'POST'}); const j=await r.json(); toast(j.msg, j.ok?'ok':'err'); }
-async function mcClear(){ if(!confirm('确认清空已抓取的题库答案缓存？该操作不可恢复（不影响客户端课程缓存与扫描题库）。')) return; const r=await fetch('/api/mc/clear',{method:'POST'}); const j=await r.json(); toast(j.msg, j.ok?'ok':'err'); mcRefresh(); }
-// ---- 清理安装包（手动触发，二次确认）----
-async function clearInstaller(){
-  const r = await fetch('/api/client/installerinfo'); const j = await r.json();
-  if(!j.ok){ toast(j.msg||'获取安装包信息失败','err'); return; }
-  if(j.count === 0){ toast('没有可删除的安装包'); return; }
-  let h = '';
-  for(const f of j.files){ h += '<div style="padding:5px 0;border-bottom:1px solid var(--sep);font-size:12.5px;word-break:break-all">'+escSrv(f.path)+' <span class="cd">('+Math.round(f.size/1048576*10)/10+' MB)</span></div>'; }
-  document.getElementById('ciList').innerHTML = h;
-  document.getElementById('ciTotal').textContent = (j.totalMb||0)+' MB';
-  document.getElementById('clearInstallerModal').style.display = 'flex';
-}
-function closeClearInstaller(){ const m = document.getElementById('clearInstallerModal'); if(m) m.style.display = 'none'; }
-async function doClearInstaller(){
-  closeClearInstaller();
-  const r = await fetch('/api/client/installerclear'); const j = await r.json();
-  toast(j.msg || (j.ok ? '已清理' : '清理失败'), j.ok ? 'ok' : 'err');
-}
-async function mcRefresh(){
-  try{
-    const r=await fetch('/api/mc/status'); const j=await r.json();
-    if(!j.ok) return;
-    document.getElementById('mcStatus').textContent = (j.running? '接管中' : '未运行') + ` · 缓存答案 ${j.answers} 条` + (j.words ? ` · PK词库 ${j.words} 词` : '');
-    syncMcMetrics(j);   // ⚠️ 必留：否则「接管状态」指标卡永不刷新（只同步抓包页是错的）
-    document.getElementById('mcLog').textContent = j.log || '(日志为空)';
-    const ar=await fetch('/api/mc/answers'); const a=await ar.json();
-    document.getElementById('mcAnswers').textContent = Array.isArray(a)&&a.length ? a.map((x,i)=>`${i+1}. 【${(x.qt||'').slice(0,90)}】\n   → ${x.ans}`).join('\n') : '(暂无答案；下载课程后自动生成)';
-  }catch(e){}
-}
-// ---- Toast ----
-function toast(msg, type){
-  const wrap=document.getElementById('toasts');
-  const el=document.createElement('div');
-  el.className='toast '+(type||'');
-  el.textContent=msg;
-  wrap.appendChild(el);
-  setTimeout(()=>el.classList.add('show'),10);
-  setTimeout(()=>{ el.classList.remove('show'); setTimeout(()=>el.remove(),300); }, 3600);
-}
-// ---- 密钥管理 ----
-async function openKeys(){
-  document.getElementById('keyModal').style.display='flex';
-  document.getElementById('keyMsg').textContent='';
-  await refreshKeys();
-}
-function closeKeys(){ document.getElementById('keyModal').style.display='none'; }
-function openHelp(){ document.getElementById('helpModal').style.display='flex'; }
-function closeHelp(){ document.getElementById('helpModal').style.display='none'; }
-async function refreshKeys(){
-  const r=await fetch('/api/keys'); const j=await r.json();
-  document.getElementById('keyCount').textContent=j.count;
-  const fmtEl=document.getElementById('keyFmt');
-  if(fmtEl){ if(j.format){ fmtEl.style.display=''; fmtEl.textContent='当前在用 '+j.format; } else fmtEl.style.display='none'; }
-  let h='';
-  for(const k of j.keys){
-    h+='<div class="key-row"><code>'+escSrv(k.masked)+'</code>'
-      +(k.fmt?'<span class="badge listen">'+k.fmt+'</span>':'')
-      +(k.active?'<span class="badge new">在用</span>':'')
-      +(k.builtin?'<span class="badge listen">内置</span>':'<button class="del" data-k="'+escAttr(k.key)+'" onclick="keyDel(this)">删除</button>')
-      +'</div>';
+
+  var prevRunning = S.auto.running;
+  S.auto.running = !!j.running;
+  S.auto.round = j.round || 0;
+  S.auto.clicked = j.clicked || 0;
+  S.auto.notFound = j.notFound || 0;
+  S.auto.pages = j.pages || 0;
+  S.auto.engine = j.engine || S.engine;
+  S.auto.log = j.log || [];
+  S.auto.endDetected = !!j.endDetected;
+  S.auto.startedAt = j.startedAt || 0;
+
+  if (S.page === 'auto') {
+    var map = { mRound: j.round, mClicked: j.clicked, mMiss: j.notFound, mPages: j.pages };
+    Object.keys(map).forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.textContent = map[id] || 0;
+    });
+    var el = document.getElementById('autoLog');
+    if (el) {
+      var atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+      el.innerHTML = (j.log || []).length
+        ? j.log.map(logLine).join('')
+        : '<div class="log-empty">还没开始。</div>';
+      if (atBottom) el.scrollTop = el.scrollHeight;
+    }
+    var st = document.getElementById('autoState');
+    if (st) st.innerHTML = j.running
+      ? '<span class="dot"></span>运行中'
+      : (j.endDetected ? '已结束（检测到成绩页）' : '待开始');
+
+    var dur = j.startedAt ? Math.round((Date.now() - j.startedAt) / 1000) + 's' : '';
+    var det = document.getElementById('autoDetail');
+    if (det) {
+      det.textContent = [j.engine === 'dom' ? 'DOM 直连' : '屏幕识别', dur,
+        j.liveAnswers ? ('实时答案 ' + j.liveAnswers) : ''].filter(Boolean).join(' · ');
+    }
+    // 运行状态变化时重绘按钮
+    if (prevRunning !== S.auto.running) render();
   }
-  document.getElementById('keyList').innerHTML=h||'<div class="hint">（无）</div>';
+
+  /* 运行中 1 秒；停在作答页 4 秒；其他页面 8 秒（只是维持侧栏与计数） */
+  TIMER_AUTO = setTimeout(pollAuto, S.auto.running ? 1000 : (S.page === 'auto' ? 4000 : 8000));
 }
-async function addKey(){
-  const inp=document.getElementById('newKey');
-  const k=inp.value.trim();
-  const msgEl=document.getElementById('keyMsg');
-  if(!k){ msgEl.textContent='请先粘贴密钥'; return; }
-  const r=await fetch('/api/keys/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:k})});
-  const j=await r.json();
-  msgEl.textContent=j.msg;
-  toast(j.msg, j.ok?'ok':'err');
-  if(j.ok){ inp.value=''; refreshKeys(); }
+
+/* 抓取 */
+async function refreshMc() {
+  try {
+    var j = await api('/api/mc/status', {}, 10000);
+    S.mc.running = !!j.running;
+    S.mc.answers = j.answers || 0;
+    S.mc.live = j.live || 0;
+    S.mc.words = j.words || 0;
+    S.mc.hostsStale = !!j.hostsStale;
+    S.mc.clientRunning = !!j.clientRunning;
+    S.mc.clientStale = !!j.clientStale;
+    S.mc.dnsOk = j.dnsOk !== false;
+    S.mc.markerOk = j.markerOk !== false;
+    S.mc.log = j.log || '';
+    /* 这两个接口返回的是**裸数组**（不是 {ok,...}），拿不到就按空处理，不能当失败报错。 */
+    try {
+      var l = await api('/api/mc/live', {}, 8000);
+      S.mc.liveList = Array.isArray(l) ? l : [];
+    } catch (e1) { S.mc.liveList = []; }
+    try {
+      var m = await api('/api/mc/answers', {}, 8000);
+      S.mc.list = Array.isArray(m) ? m : [];
+    } catch (e2) { S.mc.list = []; }
+    try {
+      var fl = await api('/api/mc/list', {}, 8000);
+      S.mc.files = (fl && Array.isArray(fl.items)) ? fl.items : [];
+    } catch (e3) { S.mc.files = []; }
+    if (S.page === 'settings') syncMc();
+  } catch (e) { /* 忽略 */ }
 }
-// 入口无参，密钥值从 data-k 取（原写法把密钥裸插进单引号字符串，含 ' 即截断属性）
-function keyDel(btn){ const k=(btn&&btn.getAttribute&&btn.getAttribute('data-k'))||''; return delKey(k); }
-async function delKey(k){
-  const r=await fetch('/api/keys/del',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:k})});
-  const j=await r.json();
-  document.getElementById('keyMsg').textContent=j.msg;
-  toast(j.msg, j.ok?'ok':'err');
-  refreshKeys();
+
+/* 只改需要变的几个节点，不整页重渲染 —— 设置页每 6 秒重建一次 DOM 会打断正在操作的人。 */
+function syncMc() {
+  var cb = document.querySelector('input[data-act="mc-toggle"]');
+  if (cb) cb.checked = S.mc.running;
+  var st = document.getElementById('mcState');
+  if (st) {
+    var warn = S.mc.hostsStale || S.mc.clientStale || !S.mc.dnsOk;
+    st.className = 'row-desc' + (warn ? ' is-warn' : '');
+    if (S.mc.clientStale) {
+      st.textContent = '客户端是在接管之前启动的：它可能仍在用旧 DNS/连接，部分下载会漏抓。请完全退出客户端（含托盘）后重新打开。';
+    } else if (!S.mc.dnsOk) {
+      st.textContent = '劫持已开启，但域名尚未全部指向 127.0.0.1（可能被 DNS 缓存/安全软件拦截）。请重启客户端，或关掉开关再打开。';
+    } else if (S.mc.hostsStale) {
+      st.textContent = '上次没还原干净，点开关关掉再打开即可恢复。';
+    } else if (S.mc.running) {
+      st.textContent = '运行中。客户端下载课程时会把答案解析出来并入题库。';
+    } else {
+      st.textContent = '开启后重启客户端，再打开或下载课程。';
+    }
+  }
+  var lv = document.getElementById('mcLive');
+  if (lv) lv.textContent = '本轮实时 ' + S.mc.live + ' 条，尚未并入题库' + (S.mc.words ? ' · PK 词库 ' + S.mc.words + ' 词' : '');
+  var va = document.getElementById('mcVal');
+  if (va) va.textContent = S.mc.answers + ' 条';
+  fillMcPanels();
 }
-async function discoverKeys(){
-  const msgEl=document.getElementById('keyMsg');
-  msgEl.textContent='正在查找可用凭据并验证，请稍候…';
-  const dir=document.getElementById('dir').value.trim()||curDir;
-  const exe=document.getElementById('exePath').value.trim();
-  const r=await fetch('/api/keys/discover',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dir,exe})});
-  const j=await r.json();
-  msgEl.textContent=j.msg;
-  toast(j.msg, j.ok&&j.found?'ok':(j.ok?'':'err'));
-  refreshKeys();
+
+/* 抓到的答案分两块：① 本轮抓到、还没并入题库（自动作答优先用这批）；② 已并入题库（历史累积，回退用）。 */
+function mcAnswersText() {
+  var fmt = function (arr) {
+    return arr.map(function (x, i) {
+      return (i + 1) + '. ' + String(x.qt || '').replace(/\s+/g, ' ').slice(0, 90) + '\n   → ' + (x.ans || '');
+    }).join('\n');
+  };
+  var parts = [];
+  if (S.mc.liveList.length) {
+    parts.push('【本轮抓到 · 尚未并入题库】共 ' + S.mc.liveList.length + ' 条 —— 自动作答优先用这批\n' + fmt(S.mc.liveList));
+  }
+  if (S.mc.list.length) {
+    parts.push('【已并入题库】共 ' + S.mc.list.length + ' 条 —— 实时答案没命中时才作回退\n' + fmt(S.mc.list));
+  }
+  return parts.length ? parts.join('\n\n') : '（暂无。下载课程后会自动收录）';
 }
-// ② 从客户端运行态查找（需管理员 + 客户端在运行 + 已打开目标练习）
-async function huntKeys(){
-  const msgEl=document.getElementById('keyMsg');
-  msgEl.textContent='正在查找可用凭据（可能需要几十秒，请保持客户端处于目标练习页面）…';
-  const dir=document.getElementById('dir').value.trim()||curDir;
-  let j;
-  try{ j=await __call('/api/keys/hunt',{dir}); }catch(e){ j={ok:false,msg:'调用失败: '+e.message}; }
-  msgEl.textContent=j.msg||'';
-  toast(j.msg||'', j.ok&&j.found?'ok':(j.ok?'':'err'));
-  refreshKeys();
+
+/* 抓包面板必须在渲染后单独填：题干来自网络包，属外部内容，只能走 textContent，绝不能拼进 innerHTML。
+   force=false 时按签名跳过 —— 每 6 秒重填会把用户正在选中的文字冲掉。 */
+function fillMcPanels(force) {
+  var an = document.getElementById('mcAns');
+  var lg = document.getElementById('mcLog');
+  var fs = document.getElementById('mcFiles');
+  if (!an && !lg && !fs) return;
+  var sig = S.mc.liveList.length + '|' + S.mc.list.length + '|' + (S.mc.log || '').length + '|' + S.mc.files.length;
+  if (!force && sig === S.mc.sig) return;
+  S.mc.sig = sig;
+  if (lg) lg.textContent = S.mc.log || '';
+  if (an) an.textContent = mcAnswersText();
+  /* 文件名来自磁盘，同样按外部内容处理，只走 textContent。 */
+  if (fs) fs.textContent = S.mc.files.length
+    ? S.mc.files.map(function (f) {
+        return (f.name || '') + '  ·  ' + fmtSize(f.size || 0) + '  ·  ' + (f.time || '');
+      }).join('\n')
+    : '（暂无缓存文件）';
 }
-// ③ 导出客户端资源（需客户端以调试模式运行）
-async function dumpClient(){
-  const msgEl=document.getElementById('keyMsg');
-  msgEl.textContent='正在导出客户端资源…（需客户端已用「启动客户端（调试模式）」启动）';
-  let j;
-  try{ j=await __call('/api/keys/dumpclient',{}); }catch(e){ j={ok:false,msg:'调用失败: '+e.message}; }
-  msgEl.textContent=j.msg||'';
-  toast(j.msg||'', j.ok?'ok':'err');
+
+async function mcToggle(on) {
+  try {
+    var j = await api(on ? '/api/mc/start' : '/api/mc/stop', {}, 30000);
+    toast(j.msg || (on ? '已开启' : '已停止'), (j.ok === false || j.needsClientRestart) ? 'err' : 'ok');
+    await refreshMc();
+  } catch (e) { toast(e.message, 'err'); }
 }
-// ================= 指标卡 =================
-// 原则：只呈现有后端支撑的状态，绝不显示"命中多少题"之类无源统计（用户会自己看列表）。
-function setMetric(hostId, valId, subId, val, sub, on){
-  const host=hostId?document.getElementById(hostId):null;
-  if(host) host.classList.toggle('on', !!on);
-  const v=valId?document.getElementById(valId):null; if(v&&val!=null) v.textContent=val;
-  const s=subId?document.getElementById(subId):null; if(s&&sub!=null) s.textContent=sub;
+
+/* 导出目录 */
+/* 标签三分支：显式 true=默认、显式 false=自定义、读不到结论就不贴。
+   原来写 isDefault ? '默认' : '自定义' —— 后端超时时 isDefault 为空，会把默认标成自定义。 */
+function expBadge() {
+  if (S.exp.isDefault === true) return '<span class="tag"><span class="dot"></span>默认</span>';
+  if (S.exp.isDefault === false) return '<span class="tag"><span class="dot"></span>自定义</span>';
+  return '';
 }
-// 接管状态 / 缓存答案：来自 /api/mc/status（自动回答页与抓包页共享同一套状态）
-function syncMcMetrics(j){
-  const n=j.answers||0, w=j.words||0, stale=!!j.hostsStale;
-  // stale：上次异常退出后残留的接管设置未还原 → 客户端下载会失败，必须提示还原
-  const sub = j.running ? ('缓存答案 '+n+' 条'+(w?(' · PK词库 '+w+' 词'):''))
-                        : (stale ? '检测到残留接管设置，点「停止接管」即可还原' : '启动后可抓取答案');
-  setMetric('mMc','mMcVal','mMcSub', j.running?'接管中':(stale?'残留未清':'未运行'), sub, j.running);
-  setMetric('mCap','mCapVal','mCapSub', j.running?'接管中':(stale?'残留未清':'未运行'), sub, j.running);
-  setMetric('mCapAns','mCapAnsVal',null, String(n), null, true);
+async function loadExp() {
+  try {
+    var j = await api('/api/download/conf', {}, 10000);
+    S.exp.dir = j.dir || '';
+    S.exp.isDefault = (typeof j.isDefault === 'boolean') ? j.isDefault : null;
+  } catch (e) { S.exp.isDefault = null; }
 }
-// 课程总数 / 可解密：来自 /api/scan
-function syncScanMetrics(j){
-  const list=j.courses||[];
-  const dec=list.filter(c=>c.extractable).length;
-  const n=j.count!=null?j.count:list.length;
-  setMetric(null,'mCourseVal','mCourseSub', String(n), j.hasBaseline?'已设基线':'未设基线，全部视为新', true);
-  setMetric(null,'mDecVal',null, String(dec), null, dec>0);
+async function setExpDir() {
+  var v = await promptBox('更改导出位置', '粘贴一个文件夹路径；留空则恢复默认（下载\\TxwExtract）。', S.exp.dir);
+  if (v === null) return;
+  try {
+    var j = await api('/api/download/set', { dir: v }, 20000);
+    toast(j.msg || (j.ok ? '已设置' : '设置失败'), j.ok ? 'ok' : 'err');
+    if (j.ok && j.dir) { S.exp.dir = j.dir; S.exp.isDefault = (typeof j.isDefault === 'boolean') ? j.isDefault : null; }
+    render();
+  } catch (e) { toast(e.message, 'err'); }
 }
-// 客户端连接：/api/auto/windows 中是否存在天学网客户端窗口（排除本工具自身 WebUI 窗口）
-async function probeClient(){
-  try{
-    const r=await fetch('/api/auto/windows'); const j=await r.json();
-    const hit=(j.windows||[]).filter(w=>/天学网/.test(w.title||'') && !/答案提取/.test(w.title||''));
-    setMetric('mClient','mClientVal','mClientSub',
-      hit.length?'已运行':'未检测到',
-      hit.length?(hit.length+' 个窗口'):'启动客户端后可连接',
-      hit.length>0);
-  }catch(e){ }
+async function pickScanDir() {
+  var v = await promptBox('更改数据目录', '客户端课程数据所在的 resources 目录。', S.lib.dir);
+  if (v === null) return;
+  S.lib.dir = v;
+  S.lib.sel = {};
+  S.lib.courses = [];       // 换了目录就别拿旧目录的清单当"已知道"，否则新目录的课全被当成"没变"
+  S.lib.scanned = false;
+  await doScan();
+  /* 换了目录，后端监视的基线快照还是旧目录的 → 必须按新目录重开一次。
+     否则后端一直盯旧目录、界面又因 dir 不符丢弃事件，表现为「监视开着却再也不提醒」。 */
+  if (S.lib.watch) await setWatch(true, true);
 }
-// ---- 深色模式 ----
-function applyTheme(t){
-  document.documentElement.classList.toggle('dark', t==='dark');
-  const b=document.getElementById('themeBtn');
-  if(b){ b.textContent = t==='dark' ? '☀' : '☾'; b.title = t==='dark' ? '切换到浅色' : '切换到深色'; }
-  try{ localStorage.setItem('txw_theme', t); }catch(e){}
+
+/* 作文报告 */
+async function doReport() {
+  S.report.busy = true; render();
+  try {
+    var j = await api('/api/report/extract', {}, 120000);
+    if (j.ok === false) toast(j.msg || '提取失败', 'err');
+    S.report.text = j.text || '';
+    S.report.chars = j.chars || (j.text || '').length;
+    S.report.html = j.html || '';
+    S.report.txt = j.txt || '';
+    if (j.ok) toast(j.msg || '已提取');
+  } catch (e) { toast(e.message, 'err'); }
+  S.report.busy = false;
+  render();
 }
-function toggleTheme(){
-  const cur = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
-  applyTheme(cur==='dark' ? 'light' : 'dark');
+
+/* 密钥 */
+async function loadKeys() {
+  try {
+    var j = await api('/api/keys', {}, 10000);
+    S.keys.count = j.count || 0;
+    S.keys.list = j.keys || [];
+    if (S.page === 'settings') render();
+  } catch (e) { /* 忽略 */ }
 }
-applyTheme(window.__txwTheme || 'light');
-init();
+async function loadInstaller() {
+  try {
+    var j = await api('/api/client/installerinfo', {}, 15000);
+    S.installer.count = j.count || 0;
+    S.installer.totalMb = j.totalMb || 0;
+    if (S.page === 'settings') render();
+  } catch (e) { /* 忽略 */ }
+}
+
+/* 客户端路径探测（用于设置页显示） */
+async function probeClient() {
+  try {
+    var j = await api('/api/download/conf', {}, 6000);   // 顺带确认后端在线
+    if (j && j.dir) S.exp.dir = j.dir;
+    setConn('ok');
+  } catch (e) { setConn('hidden'); }
+}
+
+function setConn(state) {
+  var dot = document.getElementById('connDot');
+  var txt = document.getElementById('connText');
+  if (!dot || !txt) return;
+  dot.className = 'conn-dot' + (state === 'ok' ? ' ok' : state === 'bad' ? ' bad' : '');
+  txt.textContent = state === 'ok' ? '已连接' : '未连接客户端';
+}
+
+/* 主题 */
+function applyTheme(t) {
+  S.theme = t || 'system';
+  try { localStorage.setItem('txw_theme', S.theme); } catch (e) {}
+  var real = S.theme;
+  if (S.theme === 'system') {
+    real = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  document.documentElement.setAttribute('data-theme', real);
+  /* 让开屏动画在 WebView2 起来之前就能取到同一个主题，避免深色下开屏以浅色收尾再闪成黑底。 */
+  try { api('/api/theme', { theme: S.theme }, 4000).catch(function () {}); } catch (e) {}
+}
+
+/* ── 事件委托 ───────────────────────────────────────────────────────── */
+document.addEventListener('click', async function (e) {
+  var nav = e.target.closest('#nav .nav-item');
+  if (nav) { setPage(nav.dataset.page); return; }
+
+  var t = e.target.closest('[data-act]');
+  if (!t) return;
+  var act = t.dataset.act;
+
+  switch (act) {
+    /* 对答案 */
+    case 'match': doMatch(); break;
+    case 'ocr': doOcr(); break;
+    case 'bank-source': {
+      var srcFile = t.getAttribute('data-f') || '';
+      if (!srcFile) break;
+      toast('正在解密源文件…');
+      try {
+        var sj = await api('/api/bank/source', { f: srcFile }, 60000);
+        if (!sj || !sj.html) { toast('读取源文件失败', 'err'); break; }
+        showSourceDoc(sj.html);
+      } catch (er) { toast(er.message, 'err'); }
+      break;
+    }
+    case 'close-modal': { var mm = t.closest('.mask'); if (mm) mm.remove(); break; }
+    case 'help': showHelp(); break;
+    case 'clear-paper': {
+      var p = document.getElementById('paper');
+      if (p) { p.value = ''; p.focus(); }
+      S.bank.paper = ''; S.bank.questions = null;
+      try { localStorage.removeItem('txw_bankPaper'); } catch (er) {}
+      render();
+      break;
+    }
+
+    /* 自动作答 */
+    case 'start': doStart(); break;
+    case 'stop': doStop(); break;
+    case 'launch': doLaunch(); break;
+    case 'refresh-win': loadWindows(); break;
+    case 'engine': {
+      S.engine = t.dataset.v === 'ocr' ? 'ocr' : 'dom';
+      try { localStorage.setItem('txw_engine', S.engine); } catch (er) {}
+      render();
+      if (S.engine === 'ocr') loadWindows();
+      break;
+    }
+    case 'conf': {
+      S.conf.minConf = t.dataset.v;
+      render();
+      api('/api/auto/conf', { minConf: S.conf.minConf, intervalMs: Math.round(S.ivOcr * 1000), intervalMsDom: Math.round(S.ivDom * 1000) }, 15000)
+        .catch(function () {});
+      break;
+    }
+    case 'edit-iv': {
+      var v = await promptBox('检查间隔', '格式：DOM秒 / 识别秒，例如 1/20。DOM 最小 1 秒，识别最小 5 秒。', S.ivDom + '/' + S.ivOcr);
+      if (v === null) return;
+      var parts = v.split('/');
+      var d = parseFloat(parts[0]), o = parseFloat(parts[1]);
+      if (isFinite(d) && d >= 1) S.ivDom = d;
+      if (isFinite(o) && o >= 5) S.ivOcr = o;
+      api('/api/auto/conf', { minConf: S.conf.minConf, intervalMs: Math.round(S.ivOcr * 1000), intervalMsDom: Math.round(S.ivDom * 1000) }, 15000).catch(function () {});
+      render();
+      break;
+    }
+
+    /* 课程库 */
+    case 'scan': doScan(); break;
+    case 'extract': doExtract(); break;
+    case 'sel': {
+      var id = t.dataset.id;
+      S.lib.sel[id] = t.checked;
+      render();
+      break;
+    }
+    case 'sel-all': {
+      var on = t.checked;
+      S.lib.courses.forEach(function (c) { if (c.extractable) S.lib.sel[c.id] = on; });
+      render();
+      break;
+    }
+    case 'sel-none': S.lib.sel = {}; render(); break;
+    case 'watch': await setWatch(!!t.checked); break;
+    case 'pick-scan-dir': pickScanDir(); break;
+    case 'dl': dl(t.dataset.id, t.dataset.fmt); break;
+    case 'open-exp': {
+      try { await api('/api/download/opendir', {}, 15000); } catch (er) { toast(er.message, 'err'); }
+      break;
+    }
+    case 'set-exp': setExpDir(); break;
+    case 'pick-exp': {
+      try {
+        var pj = await api('/api/download/pick', {}, 120000);
+        /* 取消/失败时后端也会回一个 dir（当前值），但没给 isDefault —— 这时不能改状态，
+           否则会把「自定义」标签悄悄抹掉（三分支里的"未知不贴标签"被误用）。 */
+        if (pj.ok && pj.dir) {
+          S.exp.dir = pj.dir;
+          S.exp.isDefault = (typeof pj.isDefault === 'boolean') ? pj.isDefault : null;
+        }
+        if (pj.ok) toast('导出目录已更新');
+        else if (pj.msg && pj.msg !== '已取消') toast(pj.msg, 'err');
+        render();
+      } catch (er) { toast(er.message, 'err'); }
+      break;
+    }
+    /* 下载落点提示上的动作 */
+    case 'saved-open': {
+      try {
+        var oj = await api('/api/download/open', { path: S.exp.last || '' }, 15000);
+        if (oj.ok === false) toast('打不开。路径：' + (S.exp.last || S.exp.dir || '未知'), 'err');
+      } catch (er) { toast(er.message, 'err'); }
+      break;
+    }
+    case 'saved-copy': copyText(S.exp.last || S.exp.dir, '已复制路径'); break;
+    case 'saved-close': closeSaved(); break;
+    case 'baseline': {
+      if (!S.lib.courses.length) { toast('先扫描一次课程库', 'warn'); break; }
+      if (!await confirmBox('设为基线', '把当前扫描到的课程记为「已有的」。<br><br>之后新下载的课程会被标为「新」，方便只提取这次要做的。', '设为基线')) break;
+      try {
+        var bj = await api('/api/baseline', { dir: S.lib.dir }, 120000);
+        if (bj.ok === false) { toast(bj.msg || '设置失败', 'err'); break; }
+        toast('已标记 ' + bj.set + ' 个课程为旧');
+        await doScan();
+      } catch (er) { toast(er.message, 'err'); }
+      break;
+    }
+
+    /* 作文报告 */
+    case 'report': doReport(); break;
+    case 'report-open': {
+      try {
+        var r = await api('/api/report/open', { path: S.report.html }, 15000);
+        if (r.ok === false) toast(r.msg || '打不开', 'err');
+      } catch (er) { toast(er.message, 'err'); }
+      break;
+    }
+    case 'report-copy': copyText(S.report.text, '已复制报告正文'); break;
+    case 'report-folder': {
+      /* 传具体文件 → 资源管理器会高亮它，比只打开目录更省事 */
+      try {
+        var rf = await api('/api/download/open', { path: S.report.html || '' }, 15000);
+        if (rf.ok === false) toast('打不开。文件：' + (S.report.html || '未知'), 'err');
+      } catch (er) { toast(er.message, 'err'); }
+      break;
+    }
+
+    /* 设置 */
+    case 'mc-toggle': mcToggle(t.checked); break;
+    case 'mc-cache': {
+      if (await confirmBox('清理课程缓存', '会删除客户端已下载的课程缓存。重新打开课程会自动重新下载。<br><br>要清的是抓取用的缓存，不影响已收录的答案。', '清理')) {
+        try {
+          var j = await api('/api/mc/cache', {}, 30000);
+          toast(j.msg || '已清理', j.ok === false ? 'err' : 'ok');
+        } catch (er) { toast(er.message, 'err'); }
+      }
+      break;
+    }
+    case 'mc-clear': {
+      if (await confirmBox('清空答案', '会删掉所有抓来的答案，<b>不可恢复</b>。<br><br>不影响客户端的课程，也不影响扫描出来的题库。', '清空', true)) {
+        try {
+          var j = await api('/api/mc/clear', {}, 30000);
+          toast(j.msg || '已清空', j.ok === false ? 'err' : 'ok');
+          await refreshMc();
+        } catch (er) { toast(er.message, 'err'); }
+      }
+      break;
+    }
+    case 'clear-installer': {
+      if (await confirmBox('清理安装包', '删除已下载的客户端安装包，释放约 ' + S.installer.totalMb + ' MB。<br><br>删掉不影响已安装的客户端。', '删除', true)) {
+        try {
+          var j = await api('/api/client/installerclear', {}, 60000);
+          toast(j.msg || '已清理', j.ok === false ? 'err' : 'ok');
+          await loadInstaller();
+        } catch (er) { toast(er.message, 'err'); }
+      }
+      break;
+    }
+    case 'pick-client': {
+      try {
+        var j = await api('/api/auto/pickdir', {}, 120000);
+        toast(j.msg || '已更新', j.ok === false ? 'err' : 'ok');
+      } catch (er) { toast(er.message, 'err'); }
+      break;
+    }
+    case 'key-add': {
+      var k = await promptBox('添加密钥', '24 位 base64（解码后 16 字节）。', '例如 AbCdEf1234567890AbCdEf==');
+      if (k === null || !k) return;
+      try {
+        var j = await api('/api/keys/add', { key: k }, 20000);
+        toast(j.msg || '已添加', j.ok === false ? 'err' : 'ok');
+        await loadKeys();
+      } catch (er) { toast(er.message, 'err'); }
+      break;
+    }
+    case 'key-del': {
+      var key = t.dataset.k;
+      if (!await confirmBox('删除密钥', '删掉这枚密钥后，用它加密的数据会解不开。', '删除', true)) return;
+      try {
+        var j = await api('/api/keys/del', { key: key }, 20000);
+        toast(j.msg || '已删除', j.ok === false ? 'err' : 'ok');
+        await loadKeys();
+      } catch (er) { toast(er.message, 'err'); }
+      break;
+    }
+    case 'key-discover': {
+      toast('正在从客户端文件里找…');
+      try {
+        var j = await api('/api/keys/discover', { dir: S.lib.dir, exe: '' }, 180000);
+        toast(j.msg || '完成', j.ok === false ? 'err' : (j.found ? 'ok' : 'warn'));
+        await loadKeys();
+      } catch (er) { toast(er.message, 'err'); }
+      break;
+    }
+    case 'key-hunt': {
+      toast('正在扫描客户端进程内存，可能需要一会儿…');
+      try {
+        var j = await api('/api/keys/hunt', { dir: S.lib.dir }, 240000);
+        toast(j.msg || '完成', j.ok === false ? 'err' : (j.found ? 'ok' : 'warn'));
+        await loadKeys();
+      } catch (er) { toast(er.message, 'err'); }
+      break;
+    }
+    case 'key-dump': {
+      toast('正在导出客户端资源…');
+      try {
+        var j = await api('/api/keys/dumpclient', {}, 600000);
+        toast(j.msg || '完成', j.ok === false ? 'err' : 'ok');
+      } catch (er) { toast(er.message, 'err'); }
+      break;
+    }
+    case 'theme': applyTheme(t.dataset.v); render(); break;
+  }
+});
+
+document.addEventListener('input', function (e) {
+  var id = e.target.id;
+  if (id === 'paper') {
+    S.bank.paper = e.target.value;
+    try { localStorage.setItem('txw_bankPaper', e.target.value); } catch (er) {}
+  }
+  if (id === 'iv') {
+    var v = parseFloat(e.target.value);
+    /* 夹在各自下限上：DOM 1 秒、识别 5 秒（与输入框 min 一致，避免手打绕过） */
+    if (isFinite(v) && v > 0) {
+      if (S.engine === 'dom') S.ivDom = Math.min(120, Math.max(1, v));
+      else S.ivOcr = Math.min(120, Math.max(5, v));
+    }
+  }
+});
+
+document.addEventListener('change', function (e) {
+  if (e.target.id === 'winSel') { S.win = e.target.value; }
+});
+
+/* 拖入图片 → 直接识别 */
+document.addEventListener('dragover', function (e) { e.preventDefault(); });
+document.addEventListener('drop', function (e) {
+  e.preventDefault();
+  var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (!f || !/^image\//.test(f.type)) return;
+  var r = new FileReader();
+  r.onload = async function () {
+    toast('正在识别图片…');
+    try {
+      var j = await api('/api/ocr', { base64: String(r.result) }, 120000);
+      if (j.ok === false) { toast(j.msg || '识别失败', 'err'); return; }
+      var t = document.getElementById('paper');
+      if (!t) { setPage('answers'); t = document.getElementById('paper'); }
+      var cur = t.value.trim();
+      t.value = (cur ? cur + '\n\n' : '') + (j.joined || '');
+      S.bank.paper = t.value;
+      toast('识别到 ' + (j.count || 0) + ' 行');
+    } catch (er) { toast(er.message, 'err'); }
+  };
+  r.readAsDataURL(f);
+});
+
+/* ── 使用说明 ───────────────────────────────────────────────────────── */
+/* 首启须知只讲「开始之前」，这里讲「每个页签到底干什么」+ 三个最常见的为什么没结果。 */
+function showHelp() {
+  var rows = [
+    ['对答案', '把题目粘进文本框（一行一题，选项写 A. xxx），点「开始对答案」。也可以直接把作业照片拖进窗口。'],
+    ['自动作答', 'DOM 直连要先用「启动客户端」把客户端拉起来；屏幕识别则要选目标窗口。客户端允许作答时才会点。'],
+    ['课程库', '列出客户端下载过的课程。勾选后点「提取」，可导出 JSON 或可打印 HTML。开启「自动发现新课程」后，后台发现新下载会主动通知。'],
+    ['作文报告', '先在客户端打开那份批改报告，点「提取」导出正文与可打印页面。'],
+    ['设置', '导出位置、密钥、下载时收录答案、清理缓存都在这里。']
+  ];
+  var faq = [
+    ['对答案没命中', '题库只来自本机已下载的课程与试卷。在客户端多打开几套卷子，题库会变厚。'],
+    ['课程显示「仅壳」', '只下载了外壳。到客户端里打开这个练习，等内容加载完再回来重新扫描。'],
+    ['解密失败', '到「设置 · 密钥」按顺序试：从客户端文件查找 → 运行态查找 → 导出客户端资源。']
+  ];
+  var body = rows.map(function (r) {
+    return '<div class="kv"><span class="k">' + esc(r[0]) + '</span><span class="v">' + esc(r[1]) + '</span></div>';
+  }).join('') + '<p style="margin:16px 0 8px;font-size:12px;font-weight:600">没结果时先看这三条</p>' +
+    faq.map(function (r) {
+      return '<div class="kv"><span class="k">' + esc(r[0]) + '</span><span class="v">' + esc(r[1]) + '</span></div>';
+    }).join('');
+  mask('<div class="modal is-wide">' +
+    '<div class="modal-head">使用说明</div>' +
+    '<div class="modal-body">' + body + '</div>' +
+    '<div class="modal-foot"><button class="btn btn-primary" data-act="close-modal">知道了</button></div>' +
+  '</div>');
+}
+
+/* ── 首启须知 ───────────────────────────────────────────────────────── */
+async function checkFirstRun() {
+  try {
+    var j = await api('/api/firstrun', {}, 10000);
+    if (j.show) showFirstRun();
+  } catch (e) { /* 忽略 */ }
+}
+
+function showFirstRun() {
+  var m = mask(
+    '<div class="modal is-wide"><div class="modal-head">开始之前</div>' +
+      '<div class="modal-body" style="padding-bottom:4px">' +
+        '<p style="margin:0 0 10px">这个工具只做三件事：读客户端下载到本机的题目、解密出答案、把答案给你。</p>' +
+        '<div class="kv"><span class="k">需要</span><span class="v">管理员权限（UAC 弹框点「是」）。客户端以管理员运行，同权限才能操作它。</span></div>' +
+        '<div class="kv"><span class="k">DOM 直连</span><span class="v">先完全退出客户端（含托盘），再由工具「启动客户端」拉起。</span></div>' +
+        '<div class="kv"><span class="k">不会</span><span class="v">不改客户端任何文件，不注册系统代理，不上传任何数据。</span></div>' +
+        '<p style="margin:12px 0 0;color:var(--label-3);font-size:11.5px">仅供个人学习与复习使用。</p>' +
+      '</div>' +
+      '<div class="modal-foot"><button class="btn btn-primary" data-firstrun="1">我知道了</button></div>' +
+    '</div>');
+  m.addEventListener('click', function (e) {
+    if (!e.target.closest('[data-firstrun]')) return;
+    m.remove();
+    api('/api/firstrun', { done: true }, 8000).catch(function () {});
+  });
+}
+
+/* ── 启动 ───────────────────────────────────────────────────────────── */
+async function init() {
+  applyTheme(localStorage.getItem('txw_theme') || 'system');
+  if (window.matchMedia) {
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () {
+      if (S.theme === 'system') applyTheme('system');
+    });
+  }
+
+  try { S.engine = localStorage.getItem('txw_engine') === 'ocr' ? 'ocr' : 'dom'; } catch (e) {}
+  try { S.bank.paper = localStorage.getItem('txw_bankPaper') || ''; } catch (e) {}
+
+  var page = (location.hash || '').replace('#', '');
+  S.page = PAGES[page] ? page : 'answers';
+
+  /* 默认目录 + 偏好 */
+  try {
+    var j = await api('/api/defaultdir', {}, 10000);
+    if (j.dir) S.lib.dir = j.dir;
+  } catch (e) {}
+
+  try {
+    var c = await api('/api/auto/conf', {}, 10000);
+    if (c && c.ok) {
+      S.conf.minConf = c.minConf || 'mid';
+      if (c.intervalMsDom >= 800) S.ivDom = Math.round(c.intervalMsDom / 100) / 10;
+      if (c.intervalMs >= 5000) S.ivOcr = Math.round(c.intervalMs / 1000);
+    }
+  } catch (e) {}
+
+  await loadExp();
+  /* 监视开关的权威状态在后端：偏好落 config.json、启动自行恢复；这里读回真实状态，避免界面与后端不一致。 */
+  try {
+    var ws = await api('/api/scan/watch/status', {}, 8000);
+    S.lib.watch = !!ws.enabled;
+  } catch (e) { S.lib.watch = false; }
+  render();
+
+  /* 直接以某个 hash 打开时，页内数据也要跟着加载 */
+  if (S.page === 'library') doScan();
+  if (S.page === 'settings') { loadKeys(); loadInstaller(); }
+  if (S.page === 'auto') loadWindows();
+
+  /* 后台节奏：抓取状态 6 秒、自动作答 1/4 秒、窗口探测 8 秒 */
+  refreshMc();
+  setInterval(refreshMc, 6000);
+  pollAuto();
+
+  if (window.__APP_VER) {
+    var v = document.getElementById('appVer');
+    if (v) v.textContent = 'v' + window.__APP_VER;
+  }
+  probeClient();
+  setInterval(probeClient, 8000);
+
+  await checkFirstRun();
+}
+
+init().catch(function (e) { console.error('初始化失败', e); });
+
+})();
+
 </script>
-</body></html>
+</body>
+</html>

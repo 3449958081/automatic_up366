@@ -58,6 +58,9 @@ public sealed class MiniCloudService : IDisposable
 
     public bool Running { get; private set; }
     public bool Hijacked { get; private set; }
+    /// <summary>本次接管启动时刻。用于判断「客户端是否在接管之前就已启动」——客户端先起时
+    /// Chromium 已缓存 DNS / 复用连接，hosts 后写只能影响新解析，表现为时抓时不抓。</summary>
+    public DateTime StartedAt { get; private set; }
 
     /// <summary>
     /// 本地 HTTPS 监听端口（默认 443，即被劫持域名的真实端口）。
@@ -187,6 +190,7 @@ public sealed class MiniCloudService : IDisposable
             catch (Exception e80) { _listenerHttp = null; Log($"80 端口监听失败（明文词书接口不可抓，HTTPS 通道不受影响）：{e80.Message}"); }
             _cts = new CancellationTokenSource();
             Running = true; Hijacked = true;
+            StartedAt = DateTime.Now;
             _ = Task.Run(() => Loop(_cts.Token));
             if (_listenerHttp != null) _ = Task.Run(() => LoopHttp(_cts.Token));
             StartHeal();                          // 运行中周期自检 + 自动补偿
@@ -200,6 +204,10 @@ public sealed class MiniCloudService : IDisposable
                 return $"启动失败：本地 {ListenPort} 自检未通过（hosts 已还原，请重试或以管理员权限运行）";
             }
             Log($"服务启动（{ListenPort} · 劫持 {string.Join("/", Domains)} · 属主 {OwnerToken}）");
+            // ④ 端到端自检：hosts 写了 ≠ DNS 立刻生效（系统/Chromium 都可能缓存）。
+            //    这里只告警、不回滚——因为监听是好的，回滚反而会让已打开的客户端彻底断下载。
+            if (!DnsPointsToLoopback())
+                Log("⚠ 有域名尚未解析到 127.0.0.1（DNS 缓存/安全软件）——请完全退出客户端后重新打开，否则部分请求仍走旧线路");
             return $"已启动：已劫持 {Domains.Length} 个域名（含单词PK词库接口；客户端无需任何设置，重启客户端后生效）";
         }
         catch (Exception e)
@@ -229,7 +237,7 @@ public sealed class MiniCloudService : IDisposable
         }
         try { _cts?.Cancel(); _listener?.Stop(); _listenerHttp?.Stop(); } catch { }
         StopHeal();
-        Running = false; Hijacked = false;
+        Running = false; Hijacked = false; StartedAt = default;
         CleanHostsMarker(force);
         Log("服务已停止，hosts 劫持已移除（客户端零感知）");
         return "已停止，hosts 已还原";
@@ -331,6 +339,55 @@ public sealed class MiniCloudService : IDisposable
     public bool HasHostsMarker() { try { return ReadHostsOwner() != null; } catch { return false; } }
 
     /// <summary>
+    /// 劫持块是否「完整且属于本进程」：属主令牌匹配 + 四个域名都以 127.0.0.1 出现。
+    /// 只看「有没有块」不够——安全软件/优化工具可能只删域名行、保留标记行，或另一个实例写了别的块。
+    /// </summary>
+    public bool MarkerComplete()
+    {
+        try
+        {
+            if (ReadHostsOwner() != OwnerToken) return false;
+            var lines = ReadHostsLines();
+            foreach (var dom in Domains)
+            {
+                bool found = false;
+                foreach (var l in lines)
+                {
+                    var t = l.Trim();
+                    if (t.Length == 0 || t[0] == '#') continue;
+                    var parts = t.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length >= 2 && parts[0] == "127.0.0.1" &&
+                        parts[1].Equals(dom, StringComparison.OrdinalIgnoreCase))
+                    { found = true; break; }
+                }
+                if (!found) return false;
+            }
+            return true;
+        }
+        catch { return false; }
+    }
+
+    DateTime _dnsOkAt = DateTime.MinValue;
+    bool _dnsOk = true;
+    /// <summary>四个域名是否都解析到环回（hosts 生效的端到端判据）。30 秒缓存，避免状态轮询频繁查 DNS。</summary>
+    public bool DnsPointsToLoopback()
+    {
+        if ((DateTime.Now - _dnsOkAt).TotalSeconds < 30) return _dnsOk;
+        bool ok = true;
+        foreach (var dom in Domains)
+        {
+            try
+            {
+                var addrs = Dns.GetHostAddresses(dom);
+                if (!addrs.Any(a => IPAddress.IsLoopback(a))) ok = false;
+            }
+            catch { ok = false; }
+        }
+        _dnsOk = ok; _dnsOkAt = DateTime.Now;
+        return ok;
+    }
+
+    /// <summary>
     /// 清理 hosts 劫持块。默认只清「本进程写的」或「无属主的旧格式」，避免误删其它实例的劫持；
     /// force=true 时无条件清（自愈僵尸残留 / 用户显式还原）。
     /// </summary>
@@ -374,6 +431,7 @@ public sealed class MiniCloudService : IDisposable
     //   ④ 本地 443 监听（是否还活着）→ 掉了就如实停止，绝不假装"接管中"
 
     System.Threading.Timer? _heal;
+    bool _lastDnsOk = true;
     void StartHeal()
     {
         StopHeal();
@@ -387,12 +445,34 @@ public sealed class MiniCloudService : IDisposable
         try
         {
             if (!Running) return;
-            // ① hosts 劫持被外部清理 → 自动补回
-            if (!HasHostsMarker())
+            // ① hosts 劫持被外部清理 / 被改残 → 自动补回
+            //    只看「有没有块」会漏掉「块还在、域名行被删」的情况，所以用 MarkerComplete 逐行核对。
+            var owner = ReadHostsOwner();
+            if (owner == null)
             {
                 WriteHostsMarker();
                 Log("⚠ hosts 劫持块丢失（可能被安全软件/优化工具清理），已自动补回");
             }
+            else if (owner.Length == 0)
+            {
+                WriteHostsMarker();
+                Log("⚠ hosts 里是旧版无属主标记块，已重写为本实例的完整块");
+            }
+            else if (owner != OwnerToken)
+            {
+                Log($"⚠ hosts 劫持块属主变为 {owner}（可能是另一个实例/残留），本实例不抢写");
+            }
+            else if (!MarkerComplete())
+            {
+                WriteHostsMarker();
+                Log("⚠ hosts 劫持块不完整（域名行被删/被改），已自动补回");
+            }
+            // ①b DNS 是否真的生效：hosts 写了不等于解析立刻变（系统/Chromium 都可能缓存）。
+            //     只告警、不自动重启客户端——重启会丢掉用户正在做的题。
+            bool dnsOk = DnsPointsToLoopback();
+            if (!dnsOk && _lastDnsOk)
+                Log("⚠ 有域名未解析到 127.0.0.1：客户端可能仍在用旧 DNS/连接，请完全退出客户端后重新打开");
+            _lastDnsOk = dnsOk;
             // ② CA 被移出受信任根 → 自动重装
             if (!CertAuthority.IsInstalled())
             {
@@ -798,7 +878,7 @@ public sealed class MiniCloudService : IDisposable
             File.WriteAllBytes(cap, data);
             Log($"抓到 {data.Length} 字节 ZIP → {Path.GetFileName(cap)}");
             var found = ParseZipAnswers(data);
-            if (found.Count > 0) { SaveAnswers(found); Log($"★ 解析到 {found.Count} 条答案，已并入题库"); }
+            if (found.Count > 0) SaveAnswers(found);
             else Log("该包内未发现 questionData.js（模块/素材包，非课程包）");
             return found.Count;
         }
@@ -879,33 +959,55 @@ public sealed class MiniCloudService : IDisposable
     }
 
     /// <summary>
-    /// 保存抓到的答案：**累积合并**写 answers.json（按题干归一化键去重，用户不清空就永久保留，题库越抓越大），
-    /// 并实时并入内存题库（视觉引擎每轮读 BankService.AnswerTexts()，自动回答无需重启即可用上）。
+    /// 保存抓到的答案：**只进「实时答案」暂存区** —— 不并入题库、不落盘。
+    ///
+    /// 🔴 口径（用户 2026-09-30 定）：题目是会变的，同一题干在不同课程 / 同一次重做里答案可能完全不同
+    /// （甚至选项文本一致、只有听力原文不同）。抓包答案若直接并入题库，题库就会长期留着
+    /// "同名题干 + 旧答案"的条目 → 自动回答会点到旧答案。因此本轮只暂存、优先供给自动回答，
+    /// 直到「停止接管 / 自动回答结束 / 关闭软件」才真正并入题库（见 <see cref="CommitLiveAnswers"/>）。
     /// </summary>
     void SaveAnswers(List<Dictionary<string, string>> answers)
     {
         try
         {
+            int n = BankService.SetLive(answers.Select(a =>
+                (a.TryGetValue("qt", out var q) ? q : "", a.TryGetValue("ans", out var v) ? v : "")));
+            if (n > 0)
+                Log($"★ 抓到 {n} 条答案 → 存入「实时答案」暂存区（共 {BankService.LiveCount} 条；本轮**暂不并入题库**，自动回答优先使用）");
+            else
+                Log($"抓到 {answers.Count} 条答案，均为实时区已有条目的重复（实时区共 {BankService.LiveCount} 条）");
+        }
+        catch (Exception e) { Log("存入实时答案暂存区失败：" + e.Message); }
+    }
+
+    /// <summary>
+    /// 把「实时答案」并入题库并持久化 —— 仅在「停止接管 / 自动回答结束 / 关闭软件」时调用。
+    /// **幂等**：暂存区为空时什么都不做（重复调用无副作用）。
+    /// </summary>
+    /// <returns>并入题库的新增条数。</returns>
+    public int CommitLiveAnswers()
+    {
+        var live = BankService.TakeLive();
+        if (live.Count == 0) return 0;
+
+        int added = 0;
+        try { added = BankService.MergeExternal(live, "抓包"); }
+        catch (Exception e) { Log("并入自动回答题库失败：" + e.Message); }
+
+        // 持久化：累积写 answers.json（与旧行为一致，供下次启动回读重放）。落盘失败不影响内存题库。
+        try
+        {
             var all = LoadPersistedPairs();
             var seen = new HashSet<string>(all.Select(p => BankService.NormKey(p.Item1)));
-            foreach (var a in answers)
-            {
-                var qt = a.TryGetValue("qt", out var q) ? q.Trim() : "";
-                var ans = a.TryGetValue("ans", out var v) ? v.Trim() : "";
-                if (qt.Length < 4 || ans.Length == 0 || !seen.Add(BankService.NormKey(qt))) continue;
-                all.Add((qt, ans));
-            }
+            foreach (var (qt, ans) in live)
+                if (seen.Add(BankService.NormKey(qt))) all.Add((qt, ans));
             var payload = all.Select(p => new Dictionary<string, string> { ["qt"] = p.Item1, ["ans"] = p.Item2 }).ToList();
             File.WriteAllText(AnswersPath, JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
         }
-        catch { }
-        try
-        {
-            var n = BankService.MergeExternal(
-                answers.Select(a => (a.TryGetValue("qt", out var q) ? q : "", a.TryGetValue("ans", out var v) ? v : "")));
-            if (n > 0) Log($"已把 {n} 条答案并入「自动回答」题库（题库共 {BankService.Count} 条，自动回答可直接使用）");
-        }
-        catch (Exception e) { Log("并入自动回答题库失败：" + e.Message); }
+        catch (Exception e) { Log("持久化答案缓存失败：" + e.Message); }
+
+        Log($"本轮结束：已把抓到的 {live.Count} 条实时答案并入题库（新增 {added} 条，题库共 {BankService.Count} 条）");
+        return added;
     }
 
     /// <summary>读已持久化的答案缓存（容错：文件缺失/损坏返回空表）。供启动回读与累积合并。</summary>
@@ -1033,46 +1135,8 @@ public sealed class MiniCloudService : IDisposable
         return null;
     }
 
-    static string JsToJson(string js)
-    {
-        var sb = new StringBuilder(js.Length + 64);
-        bool inS = false, inD = false, esc = false;
-        for (var i = 0; i < js.Length; i++)
-        {
-            var ch = js[i];
-            if (esc) { sb.Append(ch); esc = false; continue; }
-            if (ch == '\\') { sb.Append(ch); esc = true; continue; }
-            if (inS)
-            {
-                if (ch == '\'') { inS = false; sb.Append('"'); }
-                else sb.Append(ch == '"' ? "\\\"" : ch);
-                continue;
-            }
-            if (inD) { if (ch == '"') { inD = false; sb.Append("\\\""); } else sb.Append(ch); continue; }
-            if (ch == '\'') { inS = true; sb.Append('"'); continue; }
-            if (ch == '"') { inD = true; sb.Append('"'); continue; }
-            if (ch == '{' || ch == ',')
-            {
-                sb.Append(ch);
-                var k = i + 1;
-                while (k < js.Length && char.IsWhiteSpace(js[k])) k++;
-                if (k < js.Length && Regex.IsMatch(js[k].ToString(), "[A-Za-z_$]"))
-                {
-                    var m = k;
-                    while (m < js.Length && Regex.IsMatch(js[m].ToString(), "[A-Za-z0-9_$]")) m++;
-                    var w = m;
-                    while (w < js.Length && char.IsWhiteSpace(js[w])) w++;
-                    if (w < js.Length && js[w] == ':')
-                    {
-                        sb.Append(js.Substring(i + 1, k - i - 1));
-                        sb.Append('"').Append(js.Substring(k, m - k)).Append('"');
-                        i = m - 1;
-                    }
-                }
-                continue;
-            }
-            sb.Append(ch);
-        }
-        return Regex.Replace(sb.ToString(), @",\s*(?=[}\]])", "");
-    }
+    /// <summary>JS 字面量 → JSON。改为**委托**给 <see cref="BankService.JsToJsonLiteral"/> ——
+    /// 原私有实现的双引号串闭合分支把收尾引号又转义了一遍（`sb.Append("\\\""）`），
+    /// 会让字符串永不闭合（潜在 bug）。两处口径合一，避免再各写一套。</summary>
+    static string JsToJson(string js) => BankService.JsToJsonLiteral(js);
 }

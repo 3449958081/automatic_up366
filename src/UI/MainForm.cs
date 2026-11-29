@@ -53,10 +53,29 @@ public sealed class MainForm : Form
         };
         // 关键：关闭窗口必须还原 hosts 劫持（旧版只 Dispose WebView2，导致 hosts 残留 →
         // 客户端下载全部被送到无人监听的 127.0.0.1:443 → ERR_CONNECTION_REFUSED）
-        FormClosing += (_, _) =>
+        FormClosing += (_, e) =>
         {
-            TraceLog("FormClosing → Shutdown（停止接管并还原 hosts）");
-            try { _bridge.Shutdown(); } catch (Exception e) { TraceLog("Shutdown EXC: " + e.Message); }
+            // 关闭确认（用户要求）：抓包答案在本轮结束前只存在内存里（「实时答案」暂存区），
+            // 关得太快会来不及并入题库 —— 给出确认键，用这点反应时间把在途的解析/并入先落地。
+            // 只在"确实有关不掉的东西"时弹（自动回答/接管在跑，或仍有未并入库的实时答案），平时不打扰。
+            if (!_closing && e.CloseReason == CloseReason.UserClosing)
+            {
+                try
+                {
+                    var (need, msg) = _bridge.CloseConfirmInfo();
+                    if (need && MessageBox.Show(this, msg, "确认关闭", MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                    {
+                        e.Cancel = true;
+                        TraceLog("FormClosing: 用户取消关闭");
+                        return;
+                    }
+                }
+                catch (Exception ex) { TraceLog("CloseConfirm EXC: " + ex.Message); }
+            }
+            _closing = true;
+            TraceLog("FormClosing → Shutdown（并入实时答案、停止接管并还原 hosts）");
+            try { _bridge.Shutdown(); } catch (Exception ex2) { TraceLog("Shutdown EXC: " + ex2.Message); }
             try { _web.Dispose(); } catch { }
         };
         TraceLog("MainForm ctor");
@@ -73,6 +92,8 @@ public sealed class MainForm : Form
     }
 
     private bool _readyFired;
+    /// <summary>已在关闭流程中（防"关闭确认"二次弹出 / 重复收尾）。</summary>
+    private bool _closing;
 
     /// <summary>
     /// 关闭静态开屏遮罩。触发时机为「CapturePreview 轮询确认页面已真实绘制出内容」，
@@ -268,6 +289,8 @@ public sealed class MainForm : Form
             // postMessage 请求-响应
             _web.CoreWebView2.WebMessageReceived += OnWebMessage;
             _bridge.RunOnUi = a => BeginInvoke(a);
+            _bridge.Watch.Changed += OnCourseWatchChanged;
+            _bridge.ResumeWatch();   // 恢复上次开启的监视：必须晚于订阅，否则启动期变化推不到界面
             TraceLog("InitWeb: message bridge ready");
 
             // 版本徽章联动：csproj <Version> → 程序集版本 → 文档创建前注入页面（外置/嵌入两条加载路径都生效）
@@ -368,6 +391,27 @@ public sealed class MainForm : Form
     }
 
     // ---------- postMessage 桥接 ----------
+    /// <summary>
+    /// 后端监视服务发现新到课程 → 主动推事件（不是前端定时轮询）。
+    /// 事件只带「变了」这件事和 id 清单；完整课程数据仍由前端收到事件后走一次 /api/scan 获取，
+    /// 避免后端再维护一份与 UiBridge.Scan 重复的序列化映射。
+    /// </summary>
+    private void OnCourseWatchChanged(CourseWatchChange c)
+    {
+        try
+        {
+            string payload = JsonSerializer.Serialize(new
+            {
+                type = "event",
+                name = "scan-changed",
+                data = new { dir = c.Dir, at = c.At.ToString("HH:mm:ss"), count = c.Count, newIds = c.NewIds }
+            });
+            void Post() { try { _web.CoreWebView2.PostWebMessageAsString(payload); } catch { } }
+            BeginInvoke(Post);
+        }
+        catch (Exception ex) { TraceLog("Watch push EXC: " + ex.Message); }
+    }
+
     private void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         string raw;
@@ -422,6 +466,10 @@ public sealed class MainForm : Form
         var reg = new RouteRegistry();
         reg.Add("/api/defaultdir", Array.Empty<string>(), _ => _bridge.DefaultDir());
         reg.Add("/api/scan", new[] { "dir" }, a => _bridge.Scan(S(a, "dir")));
+        // 课程目录监视：判定与定时都在后端，变化通过 PostWebMessageAsString 主动推给界面
+        reg.Add("/api/scan/watch", new[] { "enabled", "dir", "intervalMs" },
+            a => _bridge.WatchSet(I(a, "enabled", 0), S(a, "dir"), I(a, "intervalMs", 12000)));
+        reg.Add("/api/scan/watch/status", Array.Empty<string>(), _ => _bridge.WatchStatus());
         reg.Add("/api/baseline", new[] { "dir" }, a => _bridge.SetBaseline(S(a, "dir")));
         reg.Add("/api/extract", new[] { "dir", "ids" }, a => _bridge.Extract(S(a, "dir"), JsonText(a, "ids", "[]")));
         reg.Add("/api/bank/answer", new[] { "dir", "paper" }, a => _bridge.BankAnswer(S(a, "dir"), S(a, "paper")));
@@ -487,6 +535,7 @@ public sealed class MainForm : Form
         reg.Add("/api/mc/status", Array.Empty<string>(), _ => _bridge.McStatus());
         reg.Add("/api/mc/list", Array.Empty<string>(), _ => _bridge.McList());
         reg.Add("/api/mc/answers", Array.Empty<string>(), _ => _bridge.McAnswers());
+        reg.Add("/api/mc/live", Array.Empty<string>(), _ => _bridge.McLive());
         reg.Add("/api/mc/cache", Array.Empty<string>(), _ => _bridge.McCache());
         reg.Add("/api/mc/clear", Array.Empty<string>(), _ => _bridge.McClear());
         // ---- 密钥 ----
@@ -505,6 +554,8 @@ public sealed class MainForm : Form
             }
             return JsonSerializer.Serialize(new { ok = true, show = !_cfg.FirstRunDone });
         });
+        // ---- 主题（前端持久化，供开屏动画在 WebView2 起来前取色）----
+        reg.Add("/api/theme", new[] { "theme" }, a => _bridge.SetTheme(S(a, "theme")));
         return reg;
     }
 

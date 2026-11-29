@@ -76,6 +76,37 @@ public static class ClientService
         return null;
     }
 
+    /// <summary>
+    /// 正在运行的客户端进程启动时间。用于判断「客户端是否在接管之前就已启动」：
+    /// 客户端先起时 Chromium 已缓存 DNS / 复用连接，hosts 后写只能影响新解析，表现为时抓时不抓。
+    /// 取不到返回 null（未运行 / 权限不足）。
+    /// </summary>
+    public static DateTime? RunningStartTime(string? exe)
+    {
+        try
+        {
+            foreach (var p in Process.GetProcesses())
+            {
+                string? path;
+                try { path = ProcessPath(p.Id); } catch { continue; }
+                if (string.IsNullOrEmpty(path)) continue;
+                bool match = !string.IsNullOrEmpty(exe)
+                    && string.Equals(path, exe, StringComparison.OrdinalIgnoreCase);
+                if (!match)
+                {
+                    // 配置路径与实际运行路径可能不一致（换目录/安装包路径坏值）→ 按进程名兜底，
+                    // 否则拿不到启动时间，防呆会漏报成「顺序正常」。
+                    var fn = Path.GetFileName(path);
+                    match = fn.StartsWith("up366", StringComparison.OrdinalIgnoreCase) && !LooksLikeInstaller(fn);
+                }
+                if (!match) continue;
+                try { return p.StartTime; } catch { return null; }
+            }
+        }
+        catch { }
+        return null;
+    }
+
     /// <summary>是否有"天学网客户端"进程在运行（拿不到路径时也能判断，用于避免误报启动失败）。</summary>
     public static bool AnyRunning()
     {

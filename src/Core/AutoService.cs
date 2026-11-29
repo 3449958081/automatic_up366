@@ -150,6 +150,7 @@ public sealed class AutoService
                 pages = _dom.PagesTurned,
                 engine = "dom",
                 pkWords = WordBank.Count,
+                liveAnswers = BankService.LiveCount,   // 实时答案（本轮抓包，优先用于作答）
                 startedAt,
                 endDetected = EndDetected,
                 log,
@@ -167,6 +168,7 @@ public sealed class AutoService
             unchanged = _engine.UnchangedRounds,
                 engine = "ocr",
                 pkWords = WordBank.Count,
+            liveAnswers = BankService.LiveCount,   // 实时答案（本轮抓包，优先用于作答）
             startedAt,
             endDetected = EndDetected,
             log,

@@ -35,12 +35,18 @@ public sealed class AppConfig
     /// <summary>
     /// DOM 引擎轮询间隔（毫秒）。旧版与 OCR 共用 <see cref="IntervalMs"/>（默认 20 秒），
     /// 结果是 DOM 一轮毫秒级完成却要干等 20 秒、点击延迟在 0~20 秒间随机浮动（重试 8 次可拖到分钟级）。
-    /// DOM 一轮毫秒级完成，默认 1.5 秒。旧 config.json 无此字段 → 用默认值，自动生效。
+    /// DOM 一轮毫秒级完成 → 默认 **1000ms（1 秒）**（；原 1500ms）。
+    /// 下限见 <c>DomEngine.IntervalFloorMs</c>(800ms)；界面输入框最低 1 秒。
     /// </summary>
-    public int IntervalMsDom { get; set; } = 1500;
+    public int IntervalMsDom { get; set; } = 1000;
     public string ClientExe { get; set; } = "";      // 天学网客户端 exe 路径（本工具唯一记录处，存 config.json；无其它同步副本）
     public string ScanDir { get; set; } = "";        // 客户端数据目录（默认从客户端 config 推导）
     public bool FirstRunDone { get; set; } = false;  // 首次启动须知弹窗是否已确认
+    /// <summary>
+    /// 课程目录后台监视开关。旧版这个偏好存在前端 localStorage；改为后端 CourseWatchService 定时扫描后，
+    /// 状态与偏好一并归后端，落 config.json，启动时由 UiBridge.ResumeWatch 恢复（否则重启即失效）。
+    /// </summary>
+    public bool WatchEnabled { get; set; } = false;
 
     /// <summary>
     /// 「下载JSON / 下载HTML」的落盘目录。留空 = 用户「下载」文件夹下的 TxwExtract 子目录。
@@ -67,9 +73,16 @@ public static class AppPaths
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TxwExtract");
 
     public static string ConfigPath => Path.Combine(DataDir, "config.json");
+    /// <summary>前端主题选择（light/dark/system）。开屏动画在 WebView2 起来之前读它，保证收尾底色与 UI 一致。</summary>
+    public static string ThemePath => Path.Combine(DataDir, "theme.txt");
     public static string KeysPath => Path.Combine(DataDir, "keys.json");
     public static string InstallerDir => Path.Combine(DataDir, "installer");
     public static string AutoDir => Path.Combine(DataDir, "auto");
+
+    /// <summary>官方答案快照。客户端会自己清理 flipbooks → 扫描题库静默缩水
+    /// （实测 173→163）；把官方答案（绘本/作业自带，不含抓包/实时）有界落盘，Build 时补回缺的那些。
+    /// 用户可用界面「清空官方答案快照」删除本文件。</summary>
+    public static string OfficialBankPath => Path.Combine(DataDir, "official-bank.json");
 
     /// <summary>
     /// 导出下载目录。界面上的「下载JSON / 下载HTML」经由 WebView2 的 DownloadStarting
@@ -104,13 +117,27 @@ public static class AppPaths
 
     public static AppConfig Load()
     {
+        AppConfig cfg;
         try
         {
-            if (File.Exists(ConfigPath))
-                return JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(ConfigPath)) ?? new AppConfig();
+            cfg = File.Exists(ConfigPath)
+                ? JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(ConfigPath)) ?? new AppConfig()
+                : new AppConfig();
         }
-        catch { }
-        return new AppConfig();
+        catch { cfg = new AppConfig(); }
+
+        // 把**历史默认值 5000ms** 迁到新默认 1000ms。
+        //   背景（真机实证）：5000 是"DOM 与 OCR 间隔分家"**之前**的默认值，会被持久化进 config.json，
+        //   于是新默认值对老用户**永不生效**——开发机与用户机的 config 都停在 IntervalMsDom=5000，
+        //   日志里 DOM 每轮干等 5 秒（`DOM 引擎启动（… 间隔 5000ms …）`）。
+        //   这是「坏值一旦持久化就短路掉新校验」的典型 → 按项目口径：**读取侧独立校验 + 成功路径回写自愈**。
+        //   只对**恰好等于旧默认 5000** 的值迁移（=用户没主动改过），避免覆盖用户自己选定的间隔。
+        if (cfg.IntervalMsDom == 5000)
+        {
+            cfg.IntervalMsDom = 1000;
+            Save(cfg);   // 回写自愈：只迁一次，之后不再触发
+        }
+        return cfg;
     }
 
     public static void Save(AppConfig cfg)

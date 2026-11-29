@@ -49,10 +49,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"; Flags: unchecked
 
 [Files]
-; 自包含发布产物（含 .NET 8 运行时与 WinRT OCR 依赖，目标机无需预装 .NET）
+; 自包含发布产物（含 .NET 8 运行时与 WinRT OCR 依赖，目标机无需预装 .NET，干净机器直接能跑）
 Source: "publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-; 内置 Tesseract OCR 引擎（主用，无需联网），含 chi_sim+eng 语言包
-Source: "tesseract\*"; DestDir: "{app}\tesseract"; Flags: ignoreversion recursesubdirs createallsubdirs
+; 内置 Tesseract OCR 引擎（主用，无需联网），含 chi_sim+eng 语言包。
+; Excludes 剔除开发期调试残留（tsv/txt/png 输出样本），它们不是运行时依赖。
+Source: "tesseract\*"; DestDir: "{app}\tesseract"; Excludes: "_out.tsv,_out.txt,_t.png"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
