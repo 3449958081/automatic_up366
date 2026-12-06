@@ -1343,7 +1343,7 @@ function pageSettings() {
         '<div class="row-desc">每页最多一次：向上滚一点再回到原位，像在回忆上一题。</div></div>' +
         '<label class="switch"><input type="checkbox" data-act="human-review"' + (S.human.review ? ' checked' : '') + '><span></span></label></div>' +
       '<div class="row"><div class="row-main"><div class="row-title">错误率</div>' +
-        '<div class="row-desc">故意答错的概率。<b>默认 0 = 满分</b>；只在「高置信/答案键」题上按每题概率生效，不会连错一片。</div></div>' +
+        '<div class="row-desc">故意答错的概率。<b>默认 0 = 满分</b>；只在「高置信」题上按每题概率生效，答案键题不动，不会连错一片。</div></div>' +
         '<input class="input input-sm" type="number" min="0" max="100" step="1" style="width:64px;text-align:right" data-act="human-error-rate" value="' + (S.human.errorRate || 0) + '">' +
         '<span class="tag" style="margin-left:4px">%</span></div>' +
       '<div class="row"><div class="row-main"><div class="row-title">环境自检</div>' +
