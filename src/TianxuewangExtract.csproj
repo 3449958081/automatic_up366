@@ -15,7 +15,7 @@
     <AssemblyName>天学网答案提取</AssemblyName>
     <RootNamespace>TxwExtract</RootNamespace>
     <!-- 全项目唯一版本号源：程序集/文件版本、webui 徽章（运行时注入）、安装包（iss 读产物）全部由此派生 -->
-    <Version>2.0.0</Version>
+    <Version>2.0.4</Version>
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
     <PublishSingleFile>false</PublishSingleFile>
     <!-- 自包含发布：把 .NET 8 运行时一起打包进 publish，目标机零前置依赖，干净机器直接能跑。

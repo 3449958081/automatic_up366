@@ -18,6 +18,44 @@ public sealed class DomEngine
     private CdpClient? _cdp;
     private string? _targetLabel;
 
+    /// <summary>拟人化行为（思考延迟 / 鼠标轨迹 / 真实点击 / 回看 / 改选项）。强度由 AppConfig 注入。</summary>
+    public HumanBehavior Human { get; } = new();
+
+    /// <summary>主 frame 的 frameId。坐标点击只在工作帧 == 主 frame 时启用（iframe 回退 JS 点击）。</summary>
+    private string _mainFrameId = "";
+    private bool _humanFrameWarned;
+    /// <summary>本会话是否已把客户端窗口切到前台（真人作答时窗口在前台；只做一次，避免反复抢焦点）。</summary>
+    private bool _focusedClient;
+    /// <summary>本页是否已做过「回看」模拟（每页最多一次，避免反复上滚影响作答）。</summary>
+    private bool _reviewedPage;
+    /// <summary>本页是否已做过「读题停顿」（每页一次；后续轮次用题间短停顿）。</summary>
+    private bool _readPausedPage;
+    /// <summary>本页是否已做过「提交前检查停顿」（每页一次）。</summary>
+    private bool _submitPausePage;
+    /// <summary>本页是否已「通读滚动到底」（每页一次；不做的话滚动条永远停在顶部，是明显的机器特征）。</summary>
+    private bool _walkedPage;
+    /// <summary>最近一次读到的主 frame 视口尺寸（CSS 像素），供「点击后把鼠标移开」计算右半屏落点。</summary>
+    private double _lastVw, _lastVh;
+    /// <summary>错误率（百分比，0 = 满分）。启动时从 config 读一次。</summary>
+    private int _errorRatePer100;
+    /// <summary>本页已触发过几次「滚轮下拉通读」。翻页判定靠页面签名，若页面有倒计时/播放进度，
+    /// 签名会自己变 → 可能误判成"换屏"而无限下拉。用次数上限兜底，超了就强制进入推进/提交。</summary>
+    private int _walkTries;
+    /// <summary>本页已「纠结」过的题（Key）。同一题最多纠结一次，避免重试轮次把概率放大。</summary>
+    private readonly HashSet<string> _hoveredKeys = new(StringComparer.Ordinal);
+    /// <summary>本页是否已尝试过「自动播放音频」（每页一次，避免把正在播的音频点成暂停）。</summary>
+    private bool _audioTriedPage;
+    /// <summary>本页音频总时长（秒，0=无/未探测到）。</summary>
+    private double _audioDurSec;
+    /// <summary>算目标时刻时用的题数（题数变化则重算）。</summary>
+    private int _audioTargetCount = -1;
+    /// <summary>题目 Key → 目标作答时刻（秒）。按题数均分音频时长 + ±10% 正态偏移。</summary>
+    private readonly Dictionary<string, double> _audioTargets = new(StringComparer.Ordinal);
+    /// <summary>音频时间门控连续等待轮数（防音频暂停/异常时永远不答）。</summary>
+    private int _audioGateRounds;
+    /// <summary>本页音频是否曾进入"播放中"状态。单题场景靠它判断"播完"（播完后图标会变回播放三角、进度可能归零）。</summary>
+    private bool _audioEverPlayedPage;
+
     // 选择器多级降级（研究结论要求）：题干/选项/填空各备选依次尝试
     // 加入课程包诊断测试组件（U3CompoLib，u3-qst-opt 系，见 _research/dump 实测 DOM）
     private const string OptSel =
@@ -51,7 +89,10 @@ public sealed class DomEngine
     //   要求幅度 **≥1.5×** 才够把半屏以下的题真正拉进视口（见 _research/_scroll_probe：夹具把
     //   deltaY×0.6 转成 transform 位移，故 160→96px/步、240→144px/步）。两处滚轮派发共用本常量，
     //   避免「同根因多处改一处」的前车之鉴（RevealBelowAsync + TryAdvance 视口外按钮滚入）。
-    private const int WheelStepPx = 240;
+    // 2026-12-06：滚轮步长对齐 OCR 板块（WinApi.ScrollWindow 是 6 行 × 120 = 720px/次）。
+    //   原 240px 实测"下拉幅度不足"：浏览器还会把滚轮请求打折（请求 720 实际只走 ~480，约 0.67×），
+    //   240 请求实际只走 ~160px，一屏 780px 要滚 5 次才够，看着就是"没怎么动"。
+    private const int WheelStepPx = 720;
 
     private string? _pkLastQ;      // PK 防卡死：连续多轮同一题未推进则告警
     private int _pkSameCount;
@@ -137,6 +178,7 @@ public sealed class DomEngine
             return new List<FrameCtx>();
         }
         var keep = frames.Select(f => f.Id).ToHashSet();
+        if (frames.Count > 0) _mainFrameId = frames[0].Id;   // 首帧即主 frame（Page.getFrameTree 先序遍历）
         foreach (var k in _worlds.Keys.Where(k => !keep.Contains(k)).ToList()) _worlds.Remove(k);
 
         var list = new List<FrameCtx>();
@@ -224,6 +266,10 @@ public sealed class DomEngine
     }
 
     public bool Running => _cts != null && !_cts.IsCancellationRequested;
+    /// <summary>当前 CDP 连接（供环境自检做页面侧只读检查；未连接为 null）。</summary>
+    public CdpClient? LiveCdp => _cdp;
+    /// <summary>最近的点击间隔样本（ms），供节奏规律性审计。</summary>
+    public IReadOnlyList<double> ClickIntervals => Human.Intervals;
     public int Round { get; private set; }
     public int Clicked { get; private set; }
     public int NotFound { get; private set; }
@@ -251,6 +297,11 @@ public sealed class DomEngine
             || url.IndexOf("book", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
+    /// <summary>运行期间周期重建题库的扫描目录（空 = 不重建）。用户反馈「做新题匹配不上」：
+    /// 客户端下载新课程后 .u3enc 落盘，但题库只在 Start 时构建一次，运行中永远看不到新题。</summary>
+    public string BankScanDir { get; set; } = "";
+    private int _bankRefreshRound = -999;
+
     /// <summary>启动。port 为客户端调试端口（9222）；minConf/intervalMs 语义与 OCR 引擎一致。</summary>
     public void Start(int port, ConfLevel minConf, int intervalMs)
     {
@@ -263,9 +314,18 @@ public sealed class DomEngine
         _lastPageSig = ""; _stallRounds = 0; _unmatchedRounds = 0;
         _submitTries = 0; _lastContentUrl = "";
         _clientBlockedAdvance = 0;
+        _walkTries = 0;
+        _hoveredKeys.Clear();
+        _bankRefreshRound = -999;
+        _errorRatePer100 = Math.Clamp(AppPaths.Load().ErrorRate, 0, 100);
+        _reviewedPage = false; _readPausedPage = false;
+        Human.Reset();   // 会话边界：清掉上一次会话留下的节奏历史，否则首个间隔会是个离群值
         _cdp?.Dispose(); _cdp = null; _targetLabel = null;
         StartedAt = DateTime.Now;
-        Emit($"DOM 引擎启动（CDP 端口 {port}，间隔 {intervalMs}ms，最低置信度={minConf.Name()}）");
+        string humanName = Human.Level switch { 0 => "关", 1 => "轻", 2 => "常规", _ => "高" };
+        Emit($"DOM 引擎启动（CDP 端口 {port}，间隔 {intervalMs}ms，最低置信度={minConf.Name()}）"
+             + $"｜拟人化={humanName}"
+             + (Human.Enabled ? $"（改选项={(Human.AllowRevise ? "开" : "关")}，回看={(Human.AllowReview ? "开" : "关")}）" : ""));
         _loop = Task.Run(() => LoopAsync(port, minConf, intervalMs, _cts.Token));
     }
 
@@ -314,6 +374,22 @@ public sealed class DomEngine
                     // 连接级异常：丢弃当前 CDP 连接，下一轮重新发现/附加
                     _cdp?.Dispose(); _cdp = null;
                     Emit("本轮异常（将自动重连）: " + ex.Message);
+                }
+
+                // 🔴 2026-12-05 修复「做新题匹配不上」：运行中每 20 轮（约 20 秒）检查一次题库。
+                //   BankService.Build 内部按目录 mtime 做缓存键 —— 目录没变时是纯比较、开销极小；
+                //   一旦客户端下载了新课程（.u3enc 落盘），这里就会重建，新题立刻可匹配。
+                if (BankScanDir.Length > 0 && Round - _bankRefreshRound >= 20)
+                {
+                    _bankRefreshRound = Round;
+                    try
+                    {
+                        int before = BankService.Count;
+                        int now = BankService.Build(BankScanDir);
+                        if (now > before)
+                            Emit($"题库已刷新：{before} → {now} 题（检测到新落盘的课程数据）");
+                    }
+                    catch { /* 目录暂不可读等：忽略，下个周期再试 */ }
                 }
 
                 int wait = Math.Max(200, intervalMs - (int)sw.ElapsedMilliseconds);
@@ -380,6 +456,17 @@ public sealed class DomEngine
             //   正是「只有在另一页/重启后才恢复作答」的直接成因（2026-10-02 事故）。
             _ansCursor = "";
             _clientBlockedAdvance = 0;
+            _reviewedPage = false;   // 新页允许再做一次「回看」模拟
+            _readPausedPage = false; // 新页重新做一次读题停顿
+            _submitPausePage = false;
+            _walkedPage = false;
+            _walkTries = 0;          // 新页重置下拉次数上限
+            _hoveredKeys.Clear();    // 新页重置「每题最多纠结一次」
+            _audioTriedPage = false; // 新页允许播一次音频
+            _audioTargetCount = -1;  // 新页重算均分点
+            _audioTargets.Clear();
+            _audioGateRounds = 0;
+            _audioEverPlayedPage = false;
         }
 
         // 4) DOM 预览（前端「最近识别到的屏幕文字」卡片；标注来源帧）
@@ -440,6 +527,16 @@ public sealed class DomEngine
         //   结论：**放音 ≠ 不可作答**；"不能选"的唯一权威信号是题目容器上的 u3-disable（已被 frozen 门控覆盖）。
         //   仍保留 snap.CliPlaying 供诊断日志打印，但**不再据此阻断作答**。
 
+        // 6.7) 自动播放本页听力音频（每页一次；只点"播放三角"，正在播绝不点）。
+        //   2026-12-06 用户口径：我们从不手动播放音频 —— 听力题不播就等于没在听。
+        //   只在主 frame 做（坐标是主视口 CSS 像素；iframe 内坐标换算代价高）。
+        if (IsMainFrame())
+        {
+            try { await MaybePlayAudioAsync(cdp, token); }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+        }
+
         // 7) 选择题：逐题匹配答案 → 批量点击未选中的命中项
         var clickItems = new List<ClickItem>();
         foreach (var q in snap.Questions)
@@ -454,7 +551,14 @@ public sealed class DomEngine
             //   ⚠️ 不要在这里加回 MaxAttempts / 重试计数 / 时间窗 —— 那正是被要求删掉的东西。
             foreach (var (text, optId, via) in DecideChoice(q, minConf))
             {
-                clickItems.Add(new ClickItem { Qid = q.Qid, OptId = optId, Text = text, Key = q.Key });
+                clickItems.Add(new ClickItem
+                {
+                    Qid = q.Qid,
+                    OptId = optId,
+                    Text = text,
+                    Key = q.Key,
+                    High = via.Contains("高置信", StringComparison.Ordinal) || via.Contains("答案键", StringComparison.Ordinal)
+                });
                 Emit($"第 {Round} 轮: 匹配到选项 “{Trunc(text, 40)}”（{via}，题 {Trunc(q.Num > 0 ? "#" + q.Num : q.Stem, 24)}）");
             }
         }
@@ -479,6 +583,64 @@ public sealed class DomEngine
             Emit($"第 {Round} 轮: 本轮命中 {clickItems.Count} 项，按节奏先作答 {picked.Count} 项（余下轮次继续）");
             clickItems = picked;
         }
+
+        // 6.8) 拟人开启：按音频时长均分到每道题，在均分点（±10% 正态偏移）附近才作答。
+        //   用户口径（2026-12-06）：探测音频长度 → 按题数均分 → 在均分点作答，偏移用正态分布、±10% 以内。
+        //   未到目标时刻的题本轮先不答（继续听），绝不抢答；带轮数兜底防卡死。
+        if (Human.Enabled && IsMainFrame() && clickItems.Count > 0)
+        {
+            var (auHas, auPlaying, auDur, auCur) = await ProbeAudioAsync(cdp, _work?.Ctx > 0 ? _work?.Ctx : null);
+            if (auHas && auDur > 0)
+            {
+                if (_audioTargetCount != snap.Questions.Count)
+                {
+                    _audioDurSec = auDur;
+                    RebuildAudioTargets(snap, auDur);
+                    Emit($"第 {Round} 轮: 本页音频 {auDur:0} 秒 / {snap.Questions.Count} 题 → 按均分点作答（每点 ±10% 正态偏移）");
+                }
+                if (auCur >= 0)
+                {
+                    if (auPlaying) _audioEverPlayedPage = true;   // 记录"本页确实播放过"
+                    var ready = new List<ClickItem>();
+                    var waiting = new List<string>();
+                    foreach (var it in clickItems)
+                    {
+                        if (!_audioTargets.TryGetValue(it.Key, out double t)) { ready.Add(it); continue; }
+                        // 🔴 单题场景（用户口径）：必须等音频**播完**再作答，绝不提前。
+                        //   "播完"的三重判据：① 进度到时长；② 曾播放过且现在已停（图标回到播放三角）；
+                        //   ③ 播放器已不复存在（换页/销毁）。任一成立即视为播完。
+                        if (_audioTargetCount == 1)
+                        {
+                            bool finished = auCur >= auDur - 0.4
+                                         || (!auPlaying && _audioEverPlayedPage)
+                                         || auDur <= 0;
+                            if (finished) ready.Add(it);
+                            else waiting.Add(auDur.ToString("0.0") + "s(播完)");
+                            continue;
+                        }
+                        if (auCur + 0.35 < t) waiting.Add(t.ToString("0.0"));
+                        else ready.Add(it);
+                    }
+                    if (waiting.Count > 0)
+                    {
+                        _audioGateRounds++;
+                        if (_audioGateRounds <= 3 || Round % 10 == 1)
+                            Emit($"第 {Round} 轮: 音频进度 {auCur:0.0}s，未到作答点（待 {string.Join("/", waiting.Take(3))}s）→ 继续听，暂不作答");
+                        // 兜底：按音频时长放宽（单题 18 秒不能被 40 轮卡住，长音频也不能被提前放行）
+                        int gateCap = Math.Max(60, (int)(auDur * 1.6) + 10);
+                        if (_audioGateRounds > gateCap)
+                        {
+                            Emit($"第 {Round} 轮: 音频时间门控等待过久（>{gateCap} 轮）→ 放行作答（避免卡死）");
+                            ready = clickItems; waiting.Clear(); _audioGateRounds = 0;
+                        }
+                        clickItems = ready;
+                        if (clickItems.Count == 0) return RoundOutcome.Ok;   // 本轮只等音频
+                    }
+                    else _audioGateRounds = 0;
+                }
+            }
+        }
+
         if (clickItems.Count > 0)
         {
             _unmatchedRounds = 0;   // 本轮确实命中了题 → 未命中计数清零
@@ -583,6 +745,27 @@ public sealed class DomEngine
         // 避免「静默空转」把用户的时间耗掉。
         if (!hasUnanswered || _stallRounds >= StallRoundsBeforeForce || _unmatchedRounds >= UnmatchedAdvanceAfter || snap.CliConfirmFound)
         {
+            // 拟人：本页已答完 → 用滚轮下拉继续看下一屏（用户口径：**翻页就是滚轮下拉**）。
+            //   原实现答完直接翻页，滚动条永远停在顶部 —— 「从没读过这页」本身就是可检测特征。
+            //   🔴 2026-12-05：不再"每页只滚一次就算完"。WalkPageAsync 会分多段下拉、每段随机幅度并带回拉；
+            //     若下拉导致换屏（页面签名变化）→ 下一轮按新页重新快照作答（_walkedPage 已随页面变化复位）；
+            //     若三路信号都不变（到底）→ 置 _walkedPage 防止无限空转，再进入推进/提交。
+            // 🔴 2026-12-05：**不再限定 Human.Enabled** —— 用户明确「翻页就是滚轮下拉」，
+            //   它是推进的核心手段，拟人关闭时也必须滚（只是不做分段/回拉的花活）。
+            //   次数上限：页面若有倒计时/播放进度，签名会自己变 → 会被误判成"换屏"而无限下拉。
+            const int MaxWalkTries = 8;
+            if (!hasUnanswered && !_walkedPage && !snap.CliConfirmFound && _walkTries < MaxWalkTries)
+            {
+                _walkTries++;
+                var (moved, flipped) = await WalkPageAsync(cdp, token);
+                if (moved)
+                {
+                    // 下拉真的产生了位移或换屏 → 允许下一轮继续（新页会复位 _walkedPage）
+                    if (!flipped) _walkedPage = true;   // 同页内滚到底：本页不再重复滚
+                    return RoundOutcome.Ok;
+                }
+                _walkedPage = true;                      // 完全滚不动（不足一屏/已到底）→ 不再尝试
+            }
             // 🔴 **推进只按客户端自己的条件**（照抄客户端源码，不再用"点失败就退避"的糊法）。
             //   exam-zdcs.js `Xt()` 分页按钮绑定实证：
             //     nt.click(() => { if(M) slideNext(); else if(isPractise){…真翻…}
@@ -618,6 +801,13 @@ public sealed class DomEngine
                 Emit($"第 {Round} 轮: 本页连续 {_unmatchedRounds} 轮有未答题但未命中题库（题库 {BankService.Count} 题）"
                      + " → 放行推进，避免卡死（该部分题目可能未答）");
             bool allowLineSubmit = _submitTries < SubmitTriesCap;   // 「提交本题」也走同一个尝试上限
+            // 拟人：交卷前停顿一下（真人会从头扫一遍再点提交；答完最后一题 0.2 秒就交卷很扎眼）
+            if (Human.Enabled && allowSubmit && !hasUnanswered && !snap.CliConfirmFound && !_submitPausePage)
+            {
+                _submitPausePage = true;
+                Emit($"第 {Round} 轮: 提交前停顿（像人检查一遍已答内容）…");
+                await Task.Delay(1300 + Random.Shared.Next(2400), token).ContinueWith(_ => { }, TaskScheduler.Default);
+            }
             var (advanced, acted) = await TryAdvanceAsync(cdp, snap, allowNext, allowSubmit, allowLineSubmit);
             if (advanced)
             {
@@ -861,6 +1051,27 @@ public sealed class DomEngine
 
     // ---------------- 附加管理 ----------------
 
+    /// <summary>
+    /// 让页面「认为」自己在前台 —— **不再真正把客户端窗口抢到前台**。
+    /// 2026-12-05 用户反馈「现在似乎不能让天学网留在后台了？」：旧实现调 Page.bringToFront，
+    /// 会把整个客户端窗口激活到前台，用户切走做别的事就被抢回来，体验很差。
+    /// 改用 CDP 的 <c>Emulation.setFocusEmulationEnabled</c>：页面脚本看到 hasFocus=true，
+    /// 但**窗口焦点不变**（用户可继续把客户端放后台）。
+    /// 同时只做一次，失败静默（不支持的旧内核忽略即可，点击并不依赖前台）。
+    /// </summary>
+    private async Task MaybeFocusClientAsync(CdpClient cdp)
+    {
+        if (_focusedClient) return;
+        _focusedClient = true;
+        try
+        {
+            await cdp.CallAsync("Emulation.setFocusEmulationEnabled",
+                "{\"enabled\":true}", 3000);
+            Emit("已启用页面焦点模拟（客户端可继续留在后台，不抢窗口焦点）");
+        }
+        catch { /* 旧内核不支持该命令：忽略，不影响点击 */ }
+    }
+
     private async Task<bool> EnsureAttachedAsync(int port, bool force = false)
     {
         if (!force && _cdp != null && _cdp.Connected && await _cdp.PingAsync()) return true;
@@ -888,6 +1099,7 @@ public sealed class DomEngine
                     _targetLabel = label;
                     _lastContentUrl = p.Url;   // 记住"真正有题"的页，回退时优先它
                     Emit($"已附加页面目标: “{Trunc(label, 50)}”（帧 {probes.Count} 个，含题目内容）");
+                    await MaybeFocusClientAsync(c);
                     return true;
                 }
                 // 无页面含题时**别随手挂"第一个"**——客户端壳页（local://res/index.html）会让引擎
@@ -912,6 +1124,7 @@ public sealed class DomEngine
             _targetLabel = fallbackLabel;
             if (Round % 10 == 0)
                 Emit($"已附加页面: “{Trunc(fallbackLabel, 50)}”，尚未检测到题目内容 —— 请在客户端中打开试卷/练习");
+            await MaybeFocusClientAsync(fallback);
             return true;
         }
         return false;
@@ -1614,13 +1827,45 @@ public sealed class DomEngine
             if (o != null) { pick = o; pickVia = "答案原文精确命中"; }
         }
         // 低置信兜底：也只点**一项**（原实现会把所有未选项全点一遍 —— 单选下必然自相取消）。
-        if (pick == null && minConf == ConfLevel.Low)
+        // 🔴 2026-12-05：默认（错误率 0）**不启用**这条 —— 它没有任何证据支撑，纯属"随便点一个"，
+        //   正是"还有错误答案"的来源之一。只有用户显式把最低置信度调到「低」且把错误率 >0 时才允许。
+        if (pick == null && minConf == ConfLevel.Low && _errorRatePer100 > 0)
         {
             pick = q.Opts.FirstOrDefault(x => !x.Checked && !x.MarkedRight && !x.MarkedWrong);
-            if (pick != null) pickVia = "低档兜底";
+            if (pick != null) pickVia = "低档兜底(错误率内)";
         }
         if (pick != null) res.Add((pick.Clean, "", pickVia));   // 不再自增点击计数
-        return res;
+        return ApplyErrorRate(q, res);
+    }
+
+    /// <summary>
+    /// 错误率（0–100，默认 0 = 满分）：按**每题独立概率**把已选对的答案换成同题的一个干扰项。
+    /// 用户口径（2026-12-05）：错误率由人类确定，默认满分 —— 学生真错了要被老师骂。
+    /// 约束：
+    ///   · 只在**高置信/答案键**题上生效（低置信本来就不该点，不该拿它凑错误）；
+    ///   · 只换**未选中、未批改**的项，且**只换一项**（保持单选语义，绝不点两个）；
+    ///   · 答案键（课程包权威答案）**不参与**错误率 —— 那是页面自己给的答案，改了等于对着干，
+    ///     也会破坏「一题一答案」的终局语义。
+    /// </summary>
+    private List<(string Text, string OptId, string Via)> ApplyErrorRate(
+        DomQuestion q, List<(string Text, string OptId, string Via)> res)
+    {
+        if (_errorRatePer100 <= 0 || res.Count == 0) return res;
+        // 答案键题不改（权威且终局）
+        if (q.AnsKey.Length > 0) return res;
+        var cur = res[0];
+        bool high = cur.Via.Contains("高置信", StringComparison.Ordinal);
+        if (!high) return res;
+        if (Random.Shared.Next(100) >= _errorRatePer100) return res;   // 未命中错误率
+
+        // 找同题一个「不是当前答案」的未选中项
+        string curNorm = Matcher_Priv_Norm(cur.Text);
+        var wrong = q.Opts.FirstOrDefault(o => !o.Checked && !o.MarkedRight && !o.MarkedWrong
+                                               && o.Clean.Length > 0
+                                               && Matcher_Priv_Norm(o.Clean) != curNorm);
+        if (wrong == null) return res;
+        Emit($"第 {Round} 轮: 错误率生效 → 本题故意选干扰项 “{Trunc(wrong.Clean, 30)}”（错误率 {_errorRatePer100}%）");
+        return new List<(string, string, string)> { (wrong.Clean, "", "错误率(故意答错)") };
     }
 
     /// <summary>
@@ -1696,12 +1941,470 @@ public sealed class DomEngine
 
     // ---------------- 页面动作 ----------------
 
-    private sealed class ClickItem { public string Qid = ""; public string OptId = ""; public string Text = ""; public string Key = ""; }
+    private sealed class ClickItem { public string Qid = ""; public string OptId = ""; public string Text = ""; public string Key = ""; public bool High; }
+
+    /// <summary>
+    /// 自动播放本页听力音频（2026-12-06 用户口径：「我们居然不手动播放音频吗」）。
+    ///
+    /// 现场实证（resources/&lt;id&gt;/index.html 通用作答页）：
+    ///   · **没有 &lt;audio&gt;/&lt;video&gt; 元素** —— 音频由自定义组件 &lt;c&gt;.u3-audioPlayer&lt;/c&gt; 内部播放；
+    ///   · 播放键 = &lt;c&gt;.u3-audioPlayer__btn&lt;/c&gt;，图标 &lt;c&gt;u3-icon-right-trigon&lt;/c&gt;=未播放、
+    ///     &lt;c&gt;u3-icon-pause&lt;/c&gt;=正在播放（真机实测点击后由 trigon 变 pause，进度条开始走）；
+    ///   · 每页/每屏一个播放器，只有「活动 slide」那个才是本页的。
+    ///
+    /// 规则：**只点「播放三角」**；若已是 pause（正在播）绝不点，否则会把音频点暂停。
+    /// 每页最多尝试一次（_audioTriedPage），避免反复点。
+    /// 用真实鼠标（与选项点击同源）；拟人关闭时也可播（听力题不播就听不了）。
+    /// </summary>
+    private async Task MaybePlayAudioAsync(CdpClient cdp, CancellationToken token)
+    {
+        if (_audioTriedPage) return;
+
+        long workCtx = _work?.Ctx ?? -1;
+        long? ctx = workCtx > 0 ? workCtx : null;
+        // 只读探测：活动页里第一个「未播放」的播放器按钮坐标
+        const string probe = @"
+(() => {
+  const scope = document.querySelector('.swiper-slide-active') || document.body;
+  const ap = scope.querySelector('.u3-audioPlayer');
+  if (!ap) return JSON.stringify({ found: false, reason: 'no-player' });
+  const btn = ap.querySelector('.u3-audioPlayer__btn');
+  if (!btn) return JSON.stringify({ found: false, reason: 'no-btn' });
+  const icon = btn.querySelector('i');
+  const ic = icon ? (icon.className || '') : '';
+  // 已在播放 → 绝不能点（会暂停）
+  if (/pause/.test(ic)) return JSON.stringify({ found: false, reason: 'playing' });
+  // 只有「播放三角」才点
+  if (!/right-trigon|play/.test(ic)) return JSON.stringify({ found: false, reason: 'icon:' + ic });
+  const r = btn.getBoundingClientRect();
+  if (!(r.width > 1 && r.height > 1)) return JSON.stringify({ found: false, reason: 'no-box' });
+  const vw = window.innerWidth || 0, vh = window.innerHeight || 0;
+  const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+  if (!(x > 2 && y > 2 && x < vw - 2 && y < vh - 2)) return JSON.stringify({ found: false, reason: 'offscreen' });
+  return JSON.stringify({ found: true, x: x, y: y });
+})()";
+        int px = 0, py = 0;
+        try
+        {
+            string json = await cdp.EvaluateStringAsync(probe, 5000, ctx);
+            using var d = JsonDocument.Parse(json);
+            var r = d.RootElement;
+            bool found = r.TryGetProperty("found", out var f) && f.ValueKind == JsonValueKind.True;
+            if (!found)
+            {
+                string why = r.TryGetProperty("reason", out var w) ? w.GetString() ?? "" : "";
+                // 只在「确实有播放器」时才认定本页已处理；no-player 说明还没渲染出来 → 留待下一轮再试
+                if (why == "playing") { _audioTriedPage = true; Emit($"第 {Round} 轮: 听力音频已在播放，不重复点击"); }
+                else if (why.StartsWith("icon:", StringComparison.Ordinal)) _audioTriedPage = true;  // 未知图标：不再反复点
+                return;
+            }
+            px = r.GetProperty("x").GetInt32();
+            py = r.GetProperty("y").GetInt32();
+        }
+        catch { return; }
+        if (px <= 0 || py <= 0) return;
+        _audioTriedPage = true;   // 确认找到播放键 → 本页只尝试这一次
+
+        bool ok = false;
+        try
+        {
+            if (Human.Enabled) ok = await Human.ClickAsync(cdp, px, py, token);
+            else
+            {
+                await cdp.CallAsync("Input.dispatchMouseEvent",
+                    "{\"type\":\"mouseMoved\",\"x\":" + px + ",\"y\":" + py + ",\"button\":\"none\",\"buttons\":0}", 3000);
+                await cdp.CallAsync("Input.dispatchMouseEvent",
+                    "{\"type\":\"mousePressed\",\"x\":" + px + ",\"y\":" + py + ",\"button\":\"left\",\"buttons\":1,\"clickCount\":1}", 3000);
+                await cdp.CallAsync("Input.dispatchMouseEvent",
+                    "{\"type\":\"mouseReleased\",\"x\":" + px + ",\"y\":" + py + ",\"button\":\"left\",\"buttons\":0,\"clickCount\":1}", 3000);
+                ok = true;
+            }
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { }
+
+        if (ok)
+        {
+            // 复核：图标应变成 pause（正在播放），否则如实记录
+            await Task.Delay(220, token).ContinueWith(_ => { }, TaskScheduler.Default);
+            try
+            {
+                string after = await cdp.EvaluateStringAsync(
+                    "(()=>{const s=document.querySelector('.swiper-slide-active')||document.body;"
+                    + "const b=s.querySelector('.u3-audioPlayer__btn i');return b?b.className:'';})()", 4000, ctx);
+                if (after.Contains("pause", StringComparison.Ordinal))
+                    Emit($"第 {Round} 轮: 已自动播放本页听力音频");
+                else
+                    Emit($"第 {Round} 轮: 已点击播放键，但未确认开始播放（图标={Trunc(after, 24)}）");
+            }
+            catch { }
+        }
+    }
+
+    /// <summary>
+    /// 只读探测本页音频状态：总时长（读 <c>.u3-probar-wrap__tatime</c> 的 mm:ss）、
+    /// 实时进度（读进度条 <c>prog/bc</c> 比例 × 总时长）、是否正在播放（图标 <c>u3-icon-pause</c>）。
+    /// 现场实证（2026-12-06）：`curtime` 文本恒为空，**不能**用它；进度条宽度线性递增，可靠。
+    /// </summary>
+    private async Task<(bool Has, bool Playing, double DurSec, double CurSec)> ProbeAudioAsync(CdpClient cdp, long? ctx)
+    {
+        const string js = @"(() => {
+  const s = document.querySelector('.swiper-slide-active') || document.body;
+  const ap = s.querySelector('.u3-audioPlayer');
+  if (!ap) return JSON.stringify({ has: false });
+  const tot = ap.querySelector('.u3-probar-wrap__tatime');
+  const pr = ap.querySelector('.u3-probar-wrap__pro-progress');
+  const bc = ap.querySelector('.u3-probar-wrap__pro-bc');
+  const ic = ap.querySelector('.u3-audioPlayer__btn i');
+  const parse = t => { const m = (t||'').trim().match(/^(\d+):(\d+)$/); return m ? (+m[1])*60 + (+m[2]) : -1; };
+  const dur = tot ? parse(tot.textContent) : -1;
+  const bw = bc ? bc.getBoundingClientRect().width : 0;
+  const pw = pr ? pr.getBoundingClientRect().width : 0;
+  const ratio = bw > 4 ? Math.max(0, Math.min(1, pw / bw)) : -1;
+  return JSON.stringify({
+    has: true,
+    playing: /pause/.test(ic ? ic.className : ''),
+    dur: dur,
+    ratio: ratio
+  });
+})()";
+        try
+        {
+            string json = await cdp.EvaluateStringAsync(js, 5000, ctx);
+            using var d = JsonDocument.Parse(json);
+            var r = d.RootElement;
+            bool has = r.TryGetProperty("has", out var h) && h.ValueKind == JsonValueKind.True;
+            if (!has) return (false, false, 0, 0);
+            bool playing = r.TryGetProperty("playing", out var p) && p.ValueKind == JsonValueKind.True;
+            double dur = r.TryGetProperty("dur", out var du) && du.ValueKind == JsonValueKind.Number ? du.GetDouble() : -1;
+            double ratio = r.TryGetProperty("ratio", out var ra) && ra.ValueKind == JsonValueKind.Number ? ra.GetDouble() : -1;
+            double cur = (dur > 0 && ratio >= 0) ? dur * ratio : -1;
+            return (true, playing, dur, cur);
+        }
+        catch { return (false, false, 0, 0); }
+    }
+
+    /// <summary>
+    /// 按「题数均分音频时长」计算每道题的目标作答时刻，并给每个均分点加 ±10% 的正态偏移。
+    ///
+    /// 用户口径（2026-12-06）：拟人开启后默认探测音频长度，按题目数量均分音频时长，
+    /// 随后在均分点作答；均分点带 ±10% 及以内偏移，偏移值用正态分布。
+    ///
+    /// 实现：
+    ///   · 第 i 题（0-based）的基准点 = (i+1) × 时长 / 题数（即"听完第 i 段再答第 i 题"）；
+    ///   · 偏移 ~ Normal(0, σ)，σ = 段长 × 0.033（约 3σ 落在 ±10% 内），并硬截断到 ±10% 段长；
+    ///   · 结果夹到 [0, 时长]。
+    /// </summary>
+    private void RebuildAudioTargets(DomSnapshot snap, double durSec)
+    {
+        _audioTargets.Clear();
+        int n = snap.Questions.Count;
+        if (n <= 0 || durSec <= 0) { _audioTargetCount = n; return; }
+
+        // 🔴 单题特判（用户口径 2026-12-06）：整段音频只配一道题时，**必须等播放结束再作答**，
+        //   不能按均分点算 —— 否则 (1/1)*时长 ±10% 会提前到 0.9×时长，等于没听完就答。
+        //   这里把目标时刻直接钉在「时长」上，且不施加偏移（偏移在 n=1 时没有意义）。
+        if (n == 1)
+        {
+            _audioTargets[snap.Questions[0].Key] = durSec;
+            _audioTargetCount = n;
+            return;
+        }
+
+        double seg = durSec / n;
+        double sigma = seg * 0.033;                 // 3σ ≈ ±10% 段长
+        double cap = seg * 0.10;                    // 硬上限 ±10%
+        foreach (var q in snap.Questions)
+        {
+            int i = snap.Questions.IndexOf(q);      // 题目在页内的顺序
+            double baseT = (i + 1) * durSec / n;
+            // Box-Muller 正态取样
+            double u1 = 1.0 - Random.Shared.NextDouble();
+            double u2 = Random.Shared.NextDouble();
+            double z = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+            double off = Math.Clamp(z * sigma, -cap, cap);
+            double t = Math.Clamp(baseT + off, 0, durSec);
+            _audioTargets[q.Key] = t;
+        }
+        _audioTargetCount = n;
+    }
+
+    /// <summary>坐标点击只在主 frame 成立（iframe 的 rect 是帧内坐标）。</summary>
+    private bool IsMainFrame()
+        => _work == null || _work.Id == "main"
+           || (_mainFrameId.Length > 0 && _work.Id == _mainFrameId);
+
+    /// <summary>点击选项的统一入口：能拟人时走「真实鼠标点击」，否则/失败时回退 JS 点击。</summary>
+    private async Task<(int Clicked, int Verified)> ClickOptionsAsync(List<ClickItem> items)
+    {
+        if (items.Count == 0) return (0, 0);
+        // 拟人关闭 → 保持旧行为（一条脚本点完）
+        if (!Human.Enabled) return await ClickOptionsJsAsync(items);
+
+        // 坐标点击只在**主 frame** 成立：iframe 内元素的 getBoundingClientRect 是帧内坐标，
+        // CDP Input 要的是主视口坐标，跨域换算代价高且易错 → 该场景老实回退 JS 点击。
+        bool mainFrame = IsMainFrame();
+        if (!mainFrame)
+        {
+            if (!_humanFrameWarned)
+            {
+                _humanFrameWarned = true;
+                Emit("当前工作帧是 iframe → 点击回退为 JS（该路径 isTrusted=false，仅在跨域嵌入时出现）");
+            }
+            return await ClickOptionsJsAsync(items);
+        }
+
+        var ct = _cts?.Token ?? CancellationToken.None;
+
+        // 回看：每页最多一次，必须发生在解析坐标之前（滚动会让旧坐标失效）
+        if (!_reviewedPage && Human.WantReview())
+        {
+            _reviewedPage = true;
+            try { await Human.ReviewAsync(_cdp!, 160, 260, ct); }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+        }
+
+        // 读题停顿：每页只在第一次作答前做一次（之后用题间短停顿）
+        if (!_readPausedPage)
+        {
+            _readPausedPage = true;
+            await Human.ReadPauseAsync(ct);
+        }
+
+        var resolved = await ResolveChoicesAsync(items);
+        if (resolved == null)
+        {
+            // 解析脚本本身失败（选择器/帧异常）→ 只能回退旧路径，否则会完全答不了
+            Emit($"第 {Round} 轮: 坐标解析失败 → 回退 JS 点击");
+            return await ClickOptionsJsAsync(items);
+        }
+        if (resolved.Count == 0)
+        {
+            // 🔴 拟人开启时**不回退 JS 点离屏元素**：那会在「页面没滚动」的情况下把屏幕外的题答掉，
+            //    正是「连页面都不滚动」的露怯点。交给 OffscreenBelow → RevealBelowAsync 滚进来后再答。
+            Emit($"第 {Round} 轮: 目标均不在视口内 → 先滚动呈现，不直接点离屏元素");
+            return (0, 0);
+        }
+
+        int clicked = 0, verified = 0;
+        for (int k = 0; k < resolved.Count; k++)
+        {
+            var r = resolved[k];
+            if (k > 0) await Human.BetweenQuestionsAsync(ct);
+
+            // 🔴 2026-12-05 修复「点击投递不上去」的核心：
+            //   解析脚本返回 Ok=false（元素在视口外 / 被遮挡 / elementFromPoint 命中别人）
+            //   时**绝不能静默 continue** —— 那样这一题本轮什么都不做，下一轮重新解析还是 false，
+            //   于是「匹配到 Admirable」+「点击未投递成功」可以无限循环（现场 22:23:56 起实证）。
+            //   JS 点击不依赖坐标与命中测试，正是这种情形下的可靠路径 → 直接走单项 JS 回退。
+            if (!r.Ok)
+            {
+                var oneBad = new List<ClickItem> { items[r.Index] };
+                var (cb, vb) = await ClickOptionsJsAsync(oneBad);
+                clicked += cb; verified += vb;
+                continue;
+            }
+
+            // 悬停犹豫：2026-12-06 用户口径「纠结概率还是太高」。
+            //   两层限制：① WantHover 概率已降到 0.05%–0.2%；
+            //             ② **每题最多纠结一次** —— 同一题点不中会连续几十轮重试，
+            //                若每轮都掷骰子，累积频率会被放大（用户看到的"频繁"就是这个）。
+            if (r.AltX > 0 && !_hoveredKeys.Contains(items[r.Index].Key) && Human.WantHover())
+            {
+                _hoveredKeys.Add(items[r.Index].Key);
+                try { await Human.HesitateAsync(_cdp!, r.AltX, r.AltY, ct); }
+                catch (OperationCanceledException) { throw; }
+                catch { }
+            }
+
+            // 改选项：默认关闭（会产生错误答案，见 AppConfig.HumanRevise 说明）
+            if (r.High && r.AltX > 0 && Human.WantRevise())
+            {
+                try
+                {
+                    if (await Human.ClickAsync(_cdp!, r.AltX, r.AltY, ct))
+                    {
+                        clicked++;
+                        Emit($"第 {Round} 轮: 模拟改选项（先点了同题另一项，随后改回正确答案）");
+                        await Task.Delay(320 + Random.Shared.Next(620), ct);
+                    }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { }
+            }
+
+            bool ok = false;
+            try { ok = await Human.ClickAsync(_cdp!, r.X, r.Y, ct); }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+            if (ok) clicked++;
+
+            bool sel = false;
+            if (ok)
+            {
+                await Task.Delay(90 + Random.Shared.Next(180), ct);
+                sel = await VerifyChoiceAsync(items[r.Index]);
+            }
+            if (sel)
+            {
+                verified++;
+                // 2026-12-05：点完把鼠标移开（右半屏随机 / 原地不动），别停在选项上 —— 真人不会盯着选项看
+                try { await Human.RetreatAsync(_cdp!, _lastVw, _lastVh, ct); }
+                catch (OperationCanceledException) { throw; }
+                catch { }
+                continue;
+            }
+
+            // 真实点击没生效（被遮挡/坐标漂移/页面重绘）→ 单项回退 JS 点击
+            var one = new List<ClickItem> { items[r.Index] };
+            var (c2, v2) = await ClickOptionsJsAsync(one);
+            clicked += c2;
+            verified += v2;
+        }
+        return (clicked, verified);
+    }
+
+    private sealed class ResolveResult
+    {
+        public int Index; public bool Ok; public int X, Y, AltX, AltY; public bool High;
+    }
+
+    /// <summary>把待点项解析成主视口坐标（含命中测试与同题干扰项坐标）。只读，不点击。
+    /// 返回 null = 解析脚本失败（调用方回退 JS）；空列表 = 脚本正常但没有任何可点目标。</summary>
+    private async Task<List<ResolveResult>?> ResolveChoicesAsync(List<ClickItem> items)
+    {
+        var outp = new List<ResolveResult>();
+        string script = @"
+(async (items) => {
+  const OPT_SEL = " + J(OptSel) + @";
+  const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+  const visBox = el => { try { const r = el.getBoundingClientRect(); const st = getComputedStyle(el); return r.width > 1 && r.height > 1 && st.display !== 'none' && st.visibility !== 'hidden'; } catch (e) { return false; } };
+  const inActiveSlide = el => { try { if (!el || !el.closest) return true; const s = el.closest('.swiper-slide'); return s ? s.classList.contains('swiper-slide-active') : true; } catch (e) { return true; } };
+  const visBoxA = el => visBox(el) && inActiveSlide(el);
+  const frozenC = el => { " + JsFrozenBody + @" };
+  const cand = el => visBoxA(el) && !frozenC(el);
+  const normTxt = s => (s || '').replace(/\s+/g, ' ').trim();
+  const clean = el => { const c = el.cloneNode(true); c.querySelectorAll('.u3-audioPlayer, [slot*=audio], [class*=qst-controls], [class*=play-record]').forEach(e => e.remove()); return normTxt(c.textContent); };
+  const stripLetter = t => { const m = t.match(/^([A-Fa-f])[.、)\s]+/); return m ? t.substring(m[0].length).trim() : t; };
+  const isChecked = el => el.classList.contains('is-checked') || !!(el.closest('[class*=option]') && el.closest('[class*=option]').classList.contains('is-checked'));
+  const isSel = el => { try { return el.classList.contains('u3-selected') || el.classList.contains('is-checked') || el.classList.contains('u3-right') || el.classList.contains('u3-wrong'); } catch (e) { return false; } };
+  let scope = document.querySelector('.swiper-slide-active') || document.body;
+  if (scope.querySelectorAll(OPT_SEL).length === 0) {
+    for (const f of document.querySelectorAll('iframe,frame')) {
+      try { const d = f.contentDocument; if (!d || !d.body) continue; const s2 = d.querySelector('.swiper-slide-active') || d.body; if (s2.querySelectorAll(OPT_SEL).length > 0) { scope = s2; break; } } catch (e) {}
+    }
+  }
+  const out = [];
+  for (let idx = 0; idx < items.length; idx++) {
+    const it = items[idx] || {};
+    const qid = it.q || '', oid = it.i || '', wn = normTxt(it.t || '').toLowerCase();
+    let target = null;
+    if (qid && oid) {
+      try { target = scope.querySelector('.u3compo-qst[question_id=""' + qid + '""] .u3-qst-opt[u3-opt-id=""' + oid + '""]'); } catch (e) {}
+      if (!target) { try { target = document.querySelector('.u3compo-qst[question_id=""' + qid + '""] .u3-qst-opt[u3-opt-id=""' + oid + '""]'); } catch (e) {} }
+    }
+    if (!target && wn) {
+      const els = Array.from(scope.querySelectorAll(OPT_SEL)).filter(cand);
+      for (const el of els) {
+        if (isChecked(el) || isSel(el)) continue;
+        const t = stripLetter(clean(el)).toLowerCase();
+        if (t === wn) { target = el; break; }
+      }
+      if (!target) for (const el of els) {
+        if (isChecked(el) || isSel(el)) continue;
+        const t = stripLetter(clean(el)).toLowerCase();
+        if (t && Math.min(t.length, wn.length) >= 4 && (t.includes(wn) || wn.includes(t))) { target = el; break; }
+      }
+    }
+    if (!target || !cand(target) || isChecked(target) || isSel(target)) { out.push({ i: idx, ok: false }); continue; }
+    const boxEl = target.classList.contains('u3-option-img') ? (target.querySelector('.u3-option-img__content') || target) : target;
+    const r = boxEl.getBoundingClientRect();
+    const cx = Math.round(r.left + r.width / 2), cy = Math.round(r.top + r.height / 2);
+    if (!(cx > 4 && cy > 4 && cx < vw - 4 && cy < vh - 4)) { out.push({ i: idx, ok: false }); continue; }
+    let hit = null; try { hit = document.elementFromPoint(cx, cy); } catch (e) {}
+    const hitOk = !!(hit && (target === hit || target.contains(hit) || hit.contains(target)));
+    let altX = 0, altY = 0;
+    try {
+      const qc = target.closest('.u3compo-qst, .u3-question-container, [class*=question-container], .u3-qst-ans') || scope;
+      const alts = Array.from(qc.querySelectorAll(OPT_SEL)).filter(e => e !== target && cand(e) && !isChecked(e) && !isSel(e));
+      if (alts.length) { const ar = alts[0].getBoundingClientRect(); const ax = Math.round(ar.left + ar.width / 2), ay = Math.round(ar.top + ar.height / 2); if (ax > 4 && ay > 4 && ax < vw - 4 && ay < vh - 4) { altX = ax; altY = ay; } }
+    } catch (e) {}
+    out.push({ i: idx, ok: hitOk, x: cx, y: cy, altX: altX, altY: altY });
+  }
+  return JSON.stringify({ items: out, vw: vw, vh: vh });
+})(" + JsonSerializer.Serialize(items.Select(x => new { q = x.Qid, i = x.OptId, t = x.Text })) + @")";
+        try
+        {
+            string json = await _cdp!.EvaluateStringAsync(script, 10000, _work?.Ctx);
+            using var d = JsonDocument.Parse(json);
+            // 顺带回填视口尺寸（供点击后「把鼠标移开」用），取不到就保留上次值
+            if (d.RootElement.TryGetProperty("vw", out var vwEl) && vwEl.ValueKind == JsonValueKind.Number)
+                _lastVw = vwEl.GetDouble();
+            if (d.RootElement.TryGetProperty("vh", out var vhEl) && vhEl.ValueKind == JsonValueKind.Number)
+                _lastVh = vhEl.GetDouble();
+            if (!d.RootElement.TryGetProperty("items", out var arr) || arr.ValueKind != JsonValueKind.Array) return null;
+            foreach (var e in arr.EnumerateArray())
+            {
+                int i = e.TryGetProperty("i", out var iv) ? iv.GetInt32() : -1;
+                if (i < 0 || i >= items.Count) continue;
+                bool ok = e.TryGetProperty("ok", out var ov) && ov.ValueKind == JsonValueKind.True;
+                outp.Add(new ResolveResult
+                {
+                    Index = i,
+                    Ok = ok,
+                    X = e.TryGetProperty("x", out var xv) ? xv.GetInt32() : 0,
+                    Y = e.TryGetProperty("y", out var yv) ? yv.GetInt32() : 0,
+                    AltX = e.TryGetProperty("altX", out var ax) ? ax.GetInt32() : 0,
+                    AltY = e.TryGetProperty("altY", out var ay) ? ay.GetInt32() : 0,
+                    High = items[i].High,
+                });
+            }
+        }
+        catch { return null; }
+        return outp;
+    }
+
+    /// <summary>点击后复核：优先按 question_id + u3-opt-id 找元素，其次按坐标 elementFromPoint，再看选中类。</summary>
+    private async Task<bool> VerifyChoiceAsync(ClickItem it)
+    {
+        string script = @"
+(() => {
+  const isSel = el => { try { return el.classList.contains('u3-selected') || el.classList.contains('is-checked') || el.classList.contains('u3-right') || el.classList.contains('u3-wrong'); } catch (e) { return false; } };
+  const up = el => { let n = el, d = 0; while (n && d < 12) { if (isSel(n)) return true; n = n.parentElement; d++; } return false; };
+  const q = " + JsonSerializer.Serialize(it.Qid) + @", o = " + JsonSerializer.Serialize(it.OptId) + @";
+  let el = null;
+  if (q && o) { try { el = document.querySelector('.u3compo-qst[question_id=""' + q + '""] .u3-qst-opt[u3-opt-id=""' + o + '""]'); } catch (e) {} }
+  if (!el) {
+    try {
+      const wn = " + JsonSerializer.Serialize(it.Text) + @";
+      const norm = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      // 🔴 必须去掉选项字母前缀再比：解析侧有 stripLetter，复核侧漏了它 →
+      //    「A. 选项甲」永远比不过「选项甲」，真机上表现为「点中了却 verified=false」。
+      const stripLetter = t => { const m = t.match(/^([A-Fa-f])[.、)\s]+/); return m ? t.substring(m[0].length).trim() : t; };
+      const sel = " + J(OptSel) + @";
+      for (const c of document.querySelectorAll(sel)) {
+        if (norm(stripLetter(c.textContent)) === norm(wn)) { el = c; break; }
+      }
+    } catch (e) {}
+  }
+  return JSON.stringify({ sel: el ? up(el) : false });
+})()";
+        try
+        {
+            string json = await _cdp!.EvaluateStringAsync(script, 6000, _work?.Ctx);
+            using var d = JsonDocument.Parse(json);
+            return d.RootElement.TryGetProperty("sel", out var s) && s.ValueKind == JsonValueKind.True;
+        }
+        catch { return false; }
+    }
 
     /// <summary>点击选项（自研脚本）：支持 u3 诊断测试组件 —— 优先 question_id + u3-opt-id 组合定位
     /// （u3-opt-id 为真实字母，与显示顺序无关，配合 DOM 直读参考答案），退回文本匹配，再退通用 radio/checkbox。
-    /// 执行上下文为工作帧（题目所在帧）。</summary>
-    private async Task<(int Clicked, int Verified)> ClickOptionsAsync(List<ClickItem> items)
+    /// 执行上下文为工作帧（题目所在帧）。
+    /// ⚠️ 这是**回退路径**：el.click() 的 isTrusted=false，拟人开启时会优先走真实鼠标点击。</summary>
+    private async Task<(int Clicked, int Verified)> ClickOptionsJsAsync(List<ClickItem> items)
     {
         string script = @"
 (async (items) => {
@@ -1826,9 +2529,164 @@ public sealed class DomEngine
         catch { return (0, 0); }
     }
 
-    /// <summary>填空：原生 setter 赋值 + input/change 事件（Vue 受控输入的通用写法），
-    /// 再补 mousedown/mouseup/click/focusin 提交"已作答"，最后 blur 保存（失焦保存类题型）。</summary>
+    /// <summary>填空统一入口：拟人开启且在主 frame 时，走「真实点击输入框 + 逐字键入」；
+    /// 否则（或打字没落进输入框）回退原生 setter 批量填充。</summary>
     private async Task<int> FillInputsAsync(string answer)
+    {
+        if (string.IsNullOrEmpty(answer)) return 0;
+        if (!Human.Enabled || !IsMainFrame()) return await FillInputsJsAsync(answer);
+
+        var ct = _cts?.Token ?? CancellationToken.None;
+        var coords = await ResolveInputsAsync();
+        if (coords.Count == 0) return await FillInputsJsAsync(answer);
+
+        int filled = 0;
+        foreach (var (x, y) in coords)
+        {
+            await Human.BetweenQuestionsAsync(ct);
+            bool ok = false;
+            try { ok = await Human.ClickAsync(_cdp!, x, y, ct); }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+            if (!ok) continue;
+            await Task.Delay(140 + Random.Shared.Next(220), ct);
+            // 点击未必真把焦点交给输入框（覆盖层/只读态）→ 确认焦点，否则显式 focus（JS focus 本身不可见）
+            if (!await EnsureInputFocusAsync()) continue;
+            try { await Human.TypeAsync(_cdp!, answer, ct); }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+            await Task.Delay(120 + Random.Shared.Next(200), ct);
+            if (await VerifyFocusedInputAsync(answer)) filled++;
+            else if (await SetFocusedInputAsync(answer)) filled++;   // 键入结果不精确 → 精确回填，绝不留下错值
+            // 失焦保存类题型：键入后必须 blur，客户端才会把答案记下
+            try
+            {
+                await _cdp!.EvaluateStringAsync(
+                    "(document.activeElement&&document.activeElement.blur&&document.activeElement.blur(),1)",
+                    3000, _work?.Ctx);
+            }
+            catch { }
+            await Task.Delay(120 + Random.Shared.Next(180), ct);
+        }
+        // 打字没落进去（被遮挡/受控组件拦截）→ 只对**仍为空**的输入框走 setter 兜底
+        int rest = await FillInputsJsAsync(answer);
+        return filled + rest;
+    }
+
+    /// <summary>解析「视口内、空着的输入框」中心坐标（主 frame 视口）。只读。</summary>
+    private async Task<List<(int X, int Y)>> ResolveInputsAsync()
+    {
+        string script = @"
+(() => {
+  const INPUT_SEL = " + J(InputSel) + @";
+  const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+  const visBox = el => { try { const r = el.getBoundingClientRect(); const st = getComputedStyle(el); return r.width > 1 && r.height > 1 && st.display !== 'none' && st.visibility !== 'hidden'; } catch (e) { return false; } };
+  const inActiveSlide = el => { try { if (!el || !el.closest) return true; const s = el.closest('.swiper-slide'); return s ? s.classList.contains('swiper-slide-active') : true; } catch (e) { return true; } };
+  const visBoxA = el => visBox(el) && inActiveSlide(el);
+  const frozenC = el => { " + JsFrozenBody + @" };
+  const cand = el => visBoxA(el) && !frozenC(el);
+  let scope = document.querySelector('.swiper-slide-active') || document.body;
+  if (scope.querySelectorAll(INPUT_SEL).length === 0) {
+    for (const f of document.querySelectorAll('iframe,frame')) {
+      try {
+        const d = f.contentDocument; if (!d || !d.body) continue;
+        const s2 = d.querySelector('.swiper-slide-active') || d.body;
+        if (s2.querySelectorAll(INPUT_SEL).length > 0) { scope = s2; break; }
+      } catch (e) {}
+    }
+  }
+  const out = [];
+  for (const el of Array.from(scope.querySelectorAll(INPUT_SEL)).filter(cand)) {
+    if ((el.value || '').length > 0) continue;
+    const r = el.getBoundingClientRect();
+    const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+    if (x > 4 && y > 4 && x < vw - 4 && y < vh - 4) out.push({ x: x, y: y });
+  }
+  return JSON.stringify(out);
+})()";
+        var list = new List<(int, int)>();
+        try
+        {
+            string json = await _cdp!.EvaluateStringAsync(script, 8000, _work?.Ctx);
+            using var d = JsonDocument.Parse(json);
+            foreach (var e in d.RootElement.EnumerateArray())
+            {
+                int x = e.TryGetProperty("x", out var xv) ? xv.GetInt32() : 0;
+                int y = e.TryGetProperty("y", out var yv) ? yv.GetInt32() : 0;
+                if (x > 0 && y > 0) list.Add((x, y));
+            }
+        }
+        catch { }
+        return list;
+    }
+
+    /// <summary>确认焦点在输入框上；不在就显式 focus 一个空输入框。返回是否已就绪。</summary>
+    private async Task<bool> EnsureInputFocusAsync()
+    {
+        string js = @"(() => {
+  try {
+    const e = document.activeElement;
+    if (e && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA')) return JSON.stringify({ ok: true });
+    const cands = Array.from(document.querySelectorAll(" + J(InputSel) + @"));
+    const el = cands.find(x => !(x.value || '').length) || cands[0] || null;
+    if (!el) return JSON.stringify({ ok: false });
+    el.focus();
+    return JSON.stringify({ ok: document.activeElement === el });
+  } catch (err) { return JSON.stringify({ ok: false }); }
+})()";
+        try
+        {
+            string json = await _cdp!.EvaluateStringAsync(js, 4000, _work?.Ctx);
+            using var d = JsonDocument.Parse(json);
+            return d.RootElement.TryGetProperty("ok", out var o) && o.ValueKind == JsonValueKind.True;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>键入后复核：当前焦点输入框的值是否**与答案完全一致**（不只是非空——错值比空值更糟）。</summary>
+    private async Task<bool> VerifyFocusedInputAsync(string expected)
+    {
+        try
+        {
+            string js = "(()=>{const e=document.activeElement;const v=(e&&typeof e.value==='string')?e.value:'';"
+                      + "return JSON.stringify({ok:v.trim()===" + JsonSerializer.Serialize(expected.Trim()) + "})})()";
+            string json = await _cdp!.EvaluateStringAsync(js, 4000, _work?.Ctx);
+            using var d = JsonDocument.Parse(json);
+            return d.RootElement.TryGetProperty("ok", out var o) && o.ValueKind == JsonValueKind.True;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>精确回填当前焦点输入框（原生 setter + input/change）。仅在键入结果不一致时使用，保证不留错值。</summary>
+    private async Task<bool> SetFocusedInputAsync(string answer)
+    {
+        string js = @"(() => {
+  try {
+    const e = document.activeElement;
+    if (!e || typeof e.value !== 'string') return JSON.stringify({ ok: false });
+    const proto = e.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+    if (!setter) return JSON.stringify({ ok: false });
+    setter.call(e, " + JsonSerializer.Serialize(answer) + @");
+    e.dispatchEvent(new Event('input', { bubbles: true }));
+    e.dispatchEvent(new Event('change', { bubbles: true }));
+    return JSON.stringify({ ok: e.value === " + JsonSerializer.Serialize(answer) + @" });
+  } catch (err) { return JSON.stringify({ ok: false }); }
+})()";
+        try
+        {
+            string json = await _cdp!.EvaluateStringAsync(js, 4000, _work?.Ctx);
+            using var d = JsonDocument.Parse(json);
+            return d.RootElement.TryGetProperty("ok", out var o) && o.ValueKind == JsonValueKind.True;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>填空（JS 回退）：原生 setter 赋值 + input/change 事件（Vue 受控输入的通用写法），
+    /// 再补 mousedown/mouseup/click/focusin 提交"已作答"，最后 blur 保存（失焦保存类题型）。
+    /// ⚠️ 这条路径没有键盘事件，是旧行为的兜底；拟人开启时优先走真实键入。</summary>
+    private async Task<int> FillInputsJsAsync(string answer)
     {
         string script = @"
 (async (answer) => {
@@ -1894,6 +2752,149 @@ public sealed class DomEngine
         catch { return 0; }
     }
 
+    /// <summary>本页答完后「通读滚动到底」：像人一样分几段往下翻，每段停一下，到底即止。
+    /// 目的不是揭示内容（答题并不依赖视口），而是让滚动位置与滚轮事件序列看起来像真人读过一遍。
+    /// 原实现答完直接翻页 → 滚动条永远停在顶部，这是「没人读过这页」的直接证据。</summary>
+    private async Task<(bool Moved, bool Flipped)> WalkPageAsync(CdpClient cdp, CancellationToken token)
+    {
+        long workCtx = _work?.Ctx ?? -1;
+        long? ctx = workCtx > 0 ? workCtx : null;
+        int x, y;
+        try
+        {
+            string j = await cdp.EvaluateStringAsync(
+                "JSON.stringify({x:Math.round((window.innerWidth||0)/2),y:Math.round((window.innerHeight||0)*0.6)})",
+                4000, ctx);
+            using var d = JsonDocument.Parse(j);
+            x = d.RootElement.GetProperty("x").GetInt32();
+            y = d.RootElement.GetProperty("y").GetInt32();
+        }
+        catch { return (false, false); }
+        if (x <= 0 || y <= 0) return (false, false);
+
+        if (Human.Enabled)
+        {
+            try { await Human.HoverAsync(cdp, x, y, token); }
+            catch (OperationCanceledException) { throw; }
+            catch { return (false, false); }
+        }
+
+        var (top0, min0, ok0) = await ScrollStateAsync(ctx);
+        if (!ok0) return (false, false);
+        string sig0 = await PageSigAsync(cdp, ctx);   // 页面签名：滚动被接管成"翻页"时靠它判定真的换了内容
+        int top = top0, min = min0, steps = 0;
+        for (int i = 1; i <= 6; i++)
+        {
+            // 🔴 2026-12-06 用户口径：翻页 = 滚轮下拉；幅度参照 OCR 板块（720px/次，实际约 0.67×≈480px）。
+            //   拟人开启：Human.WheelAsync（分段加减速 + 随机停顿 + 回拉）；
+            //   拟人关闭：WheelRawAsync（一次到位）—— 滚动是推进核心，绝不能因为拟人关了就不滚。
+            int seg = 600 + Random.Shared.Next(281);   // 600–880px（实际约 400–590px，接近 OCR 的 720 请求级）
+            try
+            {
+                if (Human.Enabled) await Human.WheelAsync(cdp, x, y, seg, token);
+                else await WheelRawAsync(cdp, x, y, seg, token);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { break; }
+            await Task.Delay(300 + Random.Shared.Next(450), token);
+
+            var (t, m, ok) = await ScrollStateAsync(ctx);
+            if (!ok) break;
+            string sig1 = await PageSigAsync(cdp, ctx);
+            // 判定「真的动了」的三路信号：
+            //   ① scrollTop 增加（原生滚动容器）
+            //   ② 活动页内容整体上移（JS 改 transform 的滚动）
+            //   ③ 页面签名变化（滚动被客户端接管成"翻页"——此时 ①② 都不变，但内容换了）
+            bool scrolled = t > top + 1 || m < min - 1;
+            bool flipped = sig1.Length > 0 && sig0.Length > 0 && sig1 != sig0;
+            if (!scrolled && !flipped) break;   // 三路都没变 = 真到底 / 不足一屏
+            if (flipped)
+            {
+                Emit($"第 {Round} 轮: 滚轮下拉已推进到下一屏（页面内容已变化）");
+                return (true, true);             // 已翻页：下一轮重新快照，按新页作答
+            }
+            top = t; min = m; sig0 = sig1; steps++;
+        }
+
+        if (steps == 0)
+        {
+            Emit($"第 {Round} 轮: 滚轮下拉无位移（内容不足一屏，或已到底）");
+            return (false, false);
+        }
+        Emit($"第 {Round} 轮: 已滚轮下拉 {steps} 段并到底（滚动条不再停在顶部）");
+        return (true, false);
+    }
+
+    /// <summary>不受拟人开关影响的「原始滚轮」：翻页是核心功能，不能因为拟人关闭就不滚。
+    /// （Human.WheelAsync 在 Enabled=false 时直接 return；这里直发 CDP。）</summary>
+    private static async Task WheelRawAsync(CdpClient cdp, int x, int y, int deltaY, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        await cdp.CallAsync("Input.dispatchMouseEvent",
+            "{\"type\":\"mouseWheel\",\"x\":" + x + ",\"y\":" + y
+            + ",\"deltaX\":0,\"deltaY\":" + deltaY + ",\"button\":\"none\",\"clickCount\":0}", 4000);
+    }
+
+    /// <summary>只读取页面内容签名（工作帧正文 + 活动 swiper 索引），用于判定「滚轮下拉是否换屏」。</summary>
+    private async Task<string> PageSigAsync(CdpClient cdp, long? ctx)
+    {
+        const string js = @"(() => {
+  try {
+    const t = (document.body && document.body.innerText ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 400);
+    const sw = document.querySelector('.swiper-slide-active');
+    let idx = '';
+    try { const s = document.querySelector('.swiper'); if (s && s.swiper) idx = String(s.swiper.activeIndex); } catch (e) {}
+    let n = 0; try { n = document.querySelectorAll('.u3compo-qst').length; } catch (e) {}
+    return JSON.stringify({ t: t, i: idx, n: n });
+  } catch (e) { return ''; }
+})()";
+        try { return await cdp.EvaluateStringAsync(js, 5000, ctx); }
+        catch { return ""; }
+    }
+
+    /// <summary>只读：**真正在滚的容器**的纵向位置 + 活动页内容的最小 top（任一变化即可判定「真的滚动了」）。
+    ///
+    /// 🔴 2026-12-06 实证修复「下拉幅度不足」：
+    ///   通用作答页（resources/&lt;id&gt;/index.html）是 SPA，`document.scrollingElement` 的
+    ///   scrollHeight == clientHeight（实测 958/958）——**document 根本不能滚**；
+    ///   真正滚动的是活动页里的 `.slide_cont`（实测 scrollHeight 2267 / clientHeight 780）。
+    ///   旧实现只读 document.scrollTop → 恒为 0 → `t > top+1` 永远不成立 →
+    ///   WalkPageAsync 滚一段就判"没动"退出，用户侧就是"下拉幅度不足"。
+    ///   现改为：优先读活动 slide 内 overflow:auto/scroll 且内容溢出的最近容器，读不到再退回 document。
+    /// </summary>
+    private async Task<(int Top, int MinTop, bool Ok)> ScrollStateAsync(long? ctx)
+    {
+        const string js = @"(() => {
+  try {
+    const active = document.querySelector('.swiper-slide-active') || document.body;
+    // 找活动页里真正可滚的容器（内容高度 > 可视高度）
+    let sc = null;
+    for (const el of [active, ...active.querySelectorAll('*')]) {
+      try {
+        const st = getComputedStyle(el);
+        if (st.overflowY !== 'auto' && st.overflowY !== 'scroll' && st.overflowY !== 'overlay') continue;
+        if (el.scrollHeight <= el.clientHeight + 4) continue;
+        sc = el; break;
+      } catch (e) {}
+    }
+    if (!sc) { const se = document.scrollingElement || document.documentElement; if (se && se.scrollHeight > se.clientHeight + 4) sc = se; }
+    let min = null;
+    active.querySelectorAll('.u3compo-qst, .u3-option, .u3-question-text').forEach(qc => {
+      try { const r = qc.getBoundingClientRect(); if (r.width > 1 && r.height > 1) { if (min === null || r.top < min) min = r.top; } } catch (e) {}
+    });
+    return JSON.stringify({ top: sc ? Math.round(sc.scrollTop || 0) : 0, min: min === null ? -99999 : Math.round(min) });
+  } catch (e) { return JSON.stringify({ top: 0, min: -99999 }); }
+})()";
+        try
+        {
+            string json = await _cdp!.EvaluateStringAsync(js, 5000, ctx);
+            using var d = JsonDocument.Parse(json);
+            return (d.RootElement.GetProperty("top").GetInt32(),
+                    d.RootElement.GetProperty("min").GetInt32(), true);
+        }
+        catch { return (0, -99999, false); }
+    }
+
     /// <summary>长页防漏答：把视口下方、含未选中选项的题「滚进」视口。
     /// 重写（用户反馈「DOM 里模拟滚动无法实现」）：
     ///   原实现只有 `scrollIntoView({behavior:'smooth'})`，且**不核对是否真的滚动就 return true**。
@@ -1920,33 +2921,39 @@ public sealed class DomEngine
 
         // ① 只读探测：最靠上的那道「视口下方未答题」+ 视口内的滚轮落点
         string probe = @"
+/* PROBE_BELOW_V2 */
 (() => {
   const M = 4;
   const vw = window.innerWidth || document.documentElement.clientWidth || 0;
   const vh = window.innerHeight || document.documentElement.clientHeight || 0;
   if (vh <= 0 || vw <= 0) return JSON.stringify({ target: false, reason: 'no-viewport' });
   const inActiveSlide = el => { try { const s = el.closest ? el.closest('.swiper-slide') : null; return s ? s.classList.contains('swiper-slide-active') : true; } catch (e) { return true; } };
-  // 单选语义 —— **任一选项已选中即视为本题已答**（原「存在未选中项」对单选永远为真）
-  const isUnansQ = qc => { try { const o = Array.from(qc.querySelectorAll('.u3-qst-opt')); return o.length > 0 && !qc.classList.contains('u3-disable') && !o.some(x => x.classList.contains('u3-selected') || x.classList.contains('is-checked')); } catch (e) { return false; } };
+  const SEL = " + J(OptSel) + @";
+  const isSel = el => { try { return el.classList.contains('u3-selected') || el.classList.contains('is-checked') || el.classList.contains('u3-right') || el.classList.contains('u3-wrong'); } catch (e) { return false; } };
+  const frozen = el => { " + JsFrozenBody + @" };
+  // 🔴 2026-12-06 修复「下拉不足」的第二个根因：
+  //   旧探针只认 `.u3compo-qst` 当「一道题」，而通用作答页的题是 `.u3-choice__question--options-cell`
+  //   + `.u3-option`，**没有 u3compo-qst** → 探针永远 no-target，一次都不滚。
+  //   现改为**以选项为最小单位**：任何「未选中、未冻结、在视口下方」的选项都算待滚目标，与题容器类名无关。
   const scopes = [document.querySelector('.swiper-slide-active') || document.body];
   document.querySelectorAll('iframe,frame').forEach(f => { try { const d = f.contentDocument; if (d && d.body) scopes.push(d.querySelector('.swiper-slide-active') || d.body); } catch (e) {} });
   let best = null, nBelow = 0, minAll = null;
   for (const sc of scopes) {
-    sc.querySelectorAll('.u3compo-qst').forEach(qc => {
+    sc.querySelectorAll(SEL).forEach(el => {
       try {
-        if (!inActiveSlide(qc)) return;                                  // 他页常驻题不得作为滚动目标
-        const r = qc.getBoundingClientRect();
-        if (!(r.width > 1 && r.height > 1)) return;                      // 无布局盒
-        if (minAll === null || r.top < minAll) minAll = r.top;           // 活动页内「最小 top」：随滚动单调下降
-        if (r.top < vh - M) return;                                      // 不在视口下方
-        if (!isUnansQ(qc)) return;
+        if (!inActiveSlide(el)) return;
+        const r = el.getBoundingClientRect();
+        if (!(r.width > 1 && r.height > 1)) return;
+        if (minAll === null || r.top < minAll) minAll = r.top;
+        if (isSel(el) || frozen(el)) return;        // 已答 / 被冻结的不作为滚动目标
+        if (r.top < vh - M) return;                 // 不在视口下方
         nBelow++;
         if (best === null || r.top < best.top) best = { top: r.top, left: r.left, w: r.width };
       } catch (e) {}
     });
   }
   if (best === null) return JSON.stringify({ target: false, reason: 'no-target' });
-  // 滚轮落点必须**落在视口内**（CDP 派发到视口外的坐标可能被丢弃）；横向取该题中线。
+  // 滚轮落点必须**落在视口内**（CDP 派发到视口外的坐标可能被丢弃）；横向取该选项中线。
   // 纵向给**两个**候选（0.6 / 0.25 屏）：万一某点被「吞事件」的元素（音频控件等）挡住，还有备选。
   const cx = Math.round(Math.min(vw - M - 2, Math.max(M + 2, best.left + best.w / 2)));
   const cy = Math.round(Math.min(vh - M - 2, Math.max(M + 2, vh * 0.6)));
@@ -1969,11 +2976,21 @@ public sealed class DomEngine
         catch (Exception ex) { return (false, "probe-error:" + ex.GetType().Name); }
         if (tx <= 0 || ty <= 0) return (false, "no-coord");
 
+        // 拟人：先把鼠标移到滚轮落点。人不会在光标停在别处时凭空滚动，
+        // 页面若记录 mouseWheel 的坐标，会看到「指针瞬移」这一非人特征。
+        if (Human.Enabled)
+        {
+            try { await Human.HoverAsync(_cdp!, tx, ty, _cts?.Token ?? CancellationToken.None); }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+        }
+
         // ② 受信任滚轮 → ③ 复核（活动页是否真的滚动过）
         // 🔴 判据必须是「活动页最小 top 变小」或「下方未答条数归零」：
         //    下方集合会**从顶部缩减**（上面的题先滚进视口），只盯"下方最小 top"反而会变大 → 误判成没动。
         bool moved = false;
         string why = "wheel-ineffective";
+        string sigFirst = await PageSigAsync(_cdp!, ctx);   // 滚动前签名（判「滚轮被接管成翻页」）
         for (int step = 1; step <= MaxWheelSteps; step++)
         {
             int wy = (step % 2 == 1) ? ty : ty2;      // 交替两个落点，绕开"吞事件"的元素
@@ -2011,6 +3028,12 @@ public sealed class DomEngine
             if (!ok) { why = "verify-error"; break; }
             if (nNow == 0) return (true, "revealed");                                  // 下方已无可答题 → 目标已进视口
             if (minAllNow < minAllFirst - 1) { moved = true; minAllFirst = minAllNow; why = "partial"; continue; }
+            // 🔴 2026-12-05：滚动被客户端接管成「翻页」时，minAll 不变、下方条数也不变，
+            //   但页面内容确实换了 —— 旧判定在这里报 wheel-ineffective 并放行，等于把翻页当失败。
+            //   补一路「页面签名变化」：变了就视为滚动生效（下一轮会在新页重新探测）。
+            string sigNow = await PageSigAsync(_cdp!, ctx);
+            if (sigNow.Length > 0 && sigFirst.Length > 0 && sigNow != sigFirst)
+                return (true, "flipped");
             why = moved ? "partial" : "wheel-ineffective";                              // 这一步没动：动过算部分生效，否则滚轮无效
             break;
         }
@@ -2027,20 +3050,22 @@ public sealed class DomEngine
   const vh = window.innerHeight || document.documentElement.clientHeight || 0;
   if (vh <= 0) return JSON.stringify({ ok: false });
   const inActiveSlide = el => { try { const s = el.closest ? el.closest('.swiper-slide') : null; return s ? s.classList.contains('swiper-slide-active') : true; } catch (e) { return true; } };
-  // 单选语义 —— **任一选项已选中即视为本题已答**（原「存在未选中项」对单选永远为真）
-  const isUnansQ = qc => { try { const o = Array.from(qc.querySelectorAll('.u3-qst-opt')); return o.length > 0 && !qc.classList.contains('u3-disable') && !o.some(x => x.classList.contains('u3-selected') || x.classList.contains('is-checked')); } catch (e) { return false; } };
+  // 与 RevealBelow 的探测口径完全一致（2026-12-06）：以**选项**为单位，不依赖 u3compo-qst 容器。
+  const SEL = " + J(OptSel) + @";
+  const isSel = el => { try { return el.classList.contains('u3-selected') || el.classList.contains('is-checked') || el.classList.contains('u3-right') || el.classList.contains('u3-wrong'); } catch (e) { return false; } };
+  const frozen = el => { " + JsFrozenBody + @" };
   const scopes = [document.querySelector('.swiper-slide-active') || document.body];
   document.querySelectorAll('iframe,frame').forEach(f => { try { const d = f.contentDocument; if (d && d.body) scopes.push(d.querySelector('.swiper-slide-active') || d.body); } catch (e) {} });
   let n = 0, minAll = null;
   for (const sc of scopes) {
-    sc.querySelectorAll('.u3compo-qst').forEach(qc => {
+    sc.querySelectorAll(SEL).forEach(el => {
       try {
-        if (!inActiveSlide(qc)) return;
-        const r = qc.getBoundingClientRect();
+        if (!inActiveSlide(el)) return;
+        const r = el.getBoundingClientRect();
         if (!(r.width > 1 && r.height > 1)) return;
         if (minAll === null || r.top < minAll) minAll = r.top;
+        if (isSel(el) || frozen(el)) return;
         if (r.top < vh - M) return;
-        if (!isUnansQ(qc)) return;
         n++;
       } catch (e) {}
     });
@@ -2064,8 +3089,8 @@ public sealed class DomEngine
     /// 在工作帧找按钮，找不到时回退主帧（翻页按钮可能挂在主文档）；验证按工作帧正文变化。</summary>
     /// <summary>推进脚本（抽出为静态方法：探针可反射取到**同一份**脚本并在现场页面执行，
     /// 不再靠"读代码推断"）。</summary>
-    private static string AdvanceScript(bool allowSubmit, bool allowNext, bool allowLineSubmit) => @"
-((allowSubmit, allowNext, allowLineSubmit) => {
+    private static string AdvanceScript(bool allowSubmit, bool allowNext, bool allowLineSubmit, bool noClick = false) => @"
+((allowSubmit, allowNext, allowLineSubmit, noClick) => {
   // v1.5.x 呈现门控：翻页/提交按钮也须真实处于视口内才点击（避免对未呈现的隐藏按钮误操作）
   // 原 `vis` 只判垂直、且直接丢弃「在 DOM 里但滚动到了视口外」的按钮 —— 实测该页
   // 「下一页」按钮 top=905 可见，但某些版式里按钮会落在滚动区外，导致 TryAdvance 永远返回 acted=''
@@ -2161,14 +3186,29 @@ public sealed class DomEngine
       return JSON.stringify({ acted: '', offscreen: true, x: bx, y: by });
     }
   }
+  // 🔴 2026-12-05 修复「翻页实现并未做到」：
+  //   旧实现无论拟人开关都直接 hit.click()（JS 合成点击，isTrusted=false）——
+  //   天学网这类前端对合成点击的信任度低于真实鼠标，表现为「日志说已翻页、实际没翻」。
+  //   现在：noClick=true 时**只回报坐标**，由 C# 用 CDP 真实鼠标点击（与选项点击同源）；
+  //   JS 点击仅作为真实点击失败后的兜底。
+  if (noClick) {
+    const rb = hit.getBoundingClientRect();
+    const vwc = window.innerWidth || document.documentElement.clientWidth || 0;
+    const vhc = window.innerHeight || document.documentElement.clientHeight || 0;
+    const bx = Math.round(Math.min(vwc - 6, Math.max(6, rb.left + rb.width / 2)));
+    const by = Math.round(Math.min(vhc - 6, Math.max(6, rb.top + rb.height / 2)));
+    return JSON.stringify({ acted: kind, x: bx, y: by, defer: true });
+  }
   hit.click();
   return JSON.stringify({ acted: kind });
-})(" + (allowSubmit ? "true" : "false") + ", " + (allowNext ? "true" : "false") + ", " + (allowLineSubmit ? "true" : "false") + ")";
+})(" + (allowSubmit ? "true" : "false") + ", " + (allowNext ? "true" : "false") + ", " + (allowLineSubmit ? "true" : "false") + ", " + (noClick ? "true" : "false") + ")";
 
     private async Task<(bool Advanced, string Acted)> TryAdvanceAsync(CdpClient cdp, DomSnapshot snap, bool allowNext, bool allowSubmit, bool allowLineSubmit)
     {
         string before = snap.FullText.Length > 500 ? snap.FullText[..500] : snap.FullText;
-        string script = AdvanceScript(allowSubmit, allowNext, allowLineSubmit);
+        // 拟人开启：先「只定位不点击」拿到按钮坐标，用真实鼠标点；失败再回退 JS 点击。
+        bool realClick = Human.Enabled;
+        string script = AdvanceScript(allowSubmit, allowNext, allowLineSubmit, noClick: realClick);
         long workCtx = _work?.Ctx ?? -1;
         string json = "";
         try { json = await cdp.EvaluateStringAsync(script, 8000, workCtx > 0 ? workCtx : null); }
@@ -2176,6 +3216,7 @@ public sealed class DomEngine
         string acted = "";
         bool offscreen = false;
         bool locked = false;
+        bool defer = false;
         int fox = 0, foy = 0;
         try
         {
@@ -2184,6 +3225,7 @@ public sealed class DomEngine
             acted = r.TryGetProperty("acted", out var a) ? a.GetString() ?? "" : "";
             offscreen = r.TryGetProperty("offscreen", out var o) && o.ValueKind == JsonValueKind.True;
             locked = r.TryGetProperty("locked", out var lk) && lk.ValueKind == JsonValueKind.True;
+            defer = r.TryGetProperty("defer", out var df) && df.ValueKind == JsonValueKind.True;
             fox = r.TryGetProperty("x", out var ox) ? ox.GetInt32() : 0;
             foy = r.TryGetProperty("y", out var oy) ? oy.GetInt32() : 0;
         }
@@ -2193,6 +3235,13 @@ public sealed class DomEngine
         //         现改为：用受信任滚轮把它滚进视口，再**重跑同一脚本**（脚本自己会判 inView 通过后 click）。
         if (acted.Length == 0 && offscreen && fox > 0 && foy > 0)
         {
+            // 拟人：先把鼠标移到按钮所在落点，再滚（避免「指针不在那却滚那里」）
+            if (Human.Enabled)
+            {
+                try { await Human.HoverAsync(cdp, fox, foy, _cts?.Token ?? CancellationToken.None); }
+                catch (OperationCanceledException) { throw; }
+                catch { }
+            }
             for (int step = 1; step <= 4 && acted.Length == 0; step++)
             {
                 // 单步内重试（偶发丢 ack）；旧写法 `catch { break; }` 一次超时就放弃整条路径且**不留痕**。
@@ -2253,6 +3302,44 @@ public sealed class DomEngine
                 Emit($"第 {Round} 轮: 客户端锁定了「下一页」（btn--locked / showLineSubmit）—— 本段需先「提交本题」；"
                      + "提交按钮当前不可用则等客户端放行");
             return (false, "");
+        }
+
+        // 🔴 2026-12-05：拟人模式下脚本只回报坐标（defer）→ 这里用**真实鼠标**点它。
+        //   点完不等它在 JS 里 click —— 由下面的「页面变化」判定确认是否真的翻页；
+        //   若真实点击后页面无变化，下一轮会重试（JS 点击兜底在下面 executed 分支）。
+        bool realClickDone = false;
+        if (defer && fox > 0 && foy > 0 && Human.Enabled)
+        {
+            try
+            {
+                realClickDone = await Human.ClickAsync(cdp, fox, foy, _cts?.Token ?? CancellationToken.None);
+                if (realClickDone)
+                {
+                    try { await Human.RetreatAsync(cdp, _lastVw, _lastVh, _cts?.Token ?? CancellationToken.None); }
+                    catch (OperationCanceledException) { throw; }
+                    catch { }
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+            if (!realClickDone)
+                Emit($"“{(acted == "next" ? "下一页" : acted == "submit" ? "提交" : "按钮")}”真实点击派发失败 → 回退 JS 点击");
+            else
+                Emit($"第 {Round} 轮: 已用真实鼠标点击“{(acted == "next" ? "下一页" : acted == "submit" ? "提交" : acted == "line-submit" ? "提交本题" : "按钮")}”");
+        }
+        // 真实点击未派发成功 → 用同一脚本的「会点击」版本兜底
+        if (realClick && !realClickDone)
+        {
+            try
+            {
+                json = await cdp.EvaluateStringAsync(
+                    AdvanceScript(allowSubmit, allowNext, allowLineSubmit, noClick: false),
+                    8000, workCtx > 0 ? workCtx : null);
+                using var df2 = JsonDocument.Parse(json);
+                var a2 = df2.RootElement.TryGetProperty("acted", out var a2e) ? a2e.GetString() ?? "" : "";
+                if (a2.Length > 0) acted = a2;
+            }
+            catch { }
         }
 
         // 等待页面变化（swiper index 前进、活动页指纹变化、或工作帧正文变化）

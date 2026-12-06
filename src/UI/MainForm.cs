@@ -180,6 +180,10 @@ public sealed class MainForm : Form
     {
         string name = "";
         try { name = Path.GetFileName(raw ?? ""); } catch { }
+        // 2026-12-06：导出改用课程名后，文件名含中文。部分 WebView2 版本会把 a.download 的中文
+        // 变成 percent-encoding（如 %E8%AF%BE%E7%A8%8B.json）落到 ResultFilePath。
+        // 仅当"含 %XX 且解码后确实变成不含转义的中文/正常名"时才替换，绝不误伤合法含 % 的文件名。
+        name = TryPercentDecode(name);
         if (name.Length == 0) name = "export";
         foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
         // 防御：Windows 保留名（CON/PRN/AUX/NUL/COM1..9/LPT1..9）会写入失败
@@ -187,6 +191,24 @@ public sealed class MainForm : Form
         if (stem is "CON" or "PRN" or "AUX" or "NUL"
             || System.Text.RegularExpressions.Regex.IsMatch(stem, @"^(COM|LPT)[1-9]$"))
             name = "_" + name;
+        return name;
+    }
+
+    /// <summary>把 percent-encoded 的文件名还原成中文（仅当解码确实产生更"正常"的名字时才用）。</summary>
+    private static string TryPercentDecode(string name)
+    {
+        if (string.IsNullOrEmpty(name) || name.IndexOf('%') < 0) return name;
+        try
+        {
+            string dec = Uri.UnescapeDataString(name);
+            // 解码后必须仍然是一个「不含 % 转义、不含路径分隔符」的合法文件名，才采纳
+            if (dec.Length > 0
+                && dec.IndexOf('%') < 0
+                && dec.IndexOf('/') < 0 && dec.IndexOf('\\') < 0
+                && !dec.Contains("..", StringComparison.Ordinal))
+                return dec;
+        }
+        catch { }
         return name;
     }
 
@@ -529,6 +551,16 @@ public sealed class MainForm : Form
             a.ValueKind == JsonValueKind.Object && a.TryGetProperty("minConf", out _)
                 ? _bridge.SaveConf(S(a, "minConf"), I(a, "intervalMs", 20000), I(a, "intervalMsDom", 0))
                 : _bridge.GetConf());
+        // ---- 拟人化 / 环境自检 ----
+        // conf  : 无参数 = 读取；带 level = 保存（revise/review 用 0/1，缺省保持前端传值）
+        // audit : 只读盘点调试端口 / 注入痕迹 / 工具特征 / 页面指纹 / 作答节奏
+        // clean : 只删本工具自己的日志，不动题库与配置
+        reg.Add("/api/human/conf", new[] { "level", "revise", "review", "errorRate" }, a =>
+            a.ValueKind == JsonValueKind.Object && a.TryGetProperty("level", out _)
+                ? _bridge.SetHumanConf(I(a, "level", 0), I(a, "revise", 0), I(a, "review", 1), I(a, "errorRate", 0))
+                : _bridge.GetHumanConf());
+        reg.Add("/api/audit", Array.Empty<string>(), _ => _bridge.AuditEnv());
+        reg.Add("/api/audit/clean", Array.Empty<string>(), _ => _bridge.CleanTraceLogs());
         // ---- 无痕下载接管（hosts 劫持 + 本地 HTTPS · 抓题库答案）----
         reg.Add("/api/mc/start", Array.Empty<string>(), _ => _bridge.McStart());
         reg.Add("/api/mc/stop", Array.Empty<string>(), _ => _bridge.McStop());

@@ -72,6 +72,15 @@ public sealed class AutoService
         // DOM 模式：直连客户端页面（CDP），无需选择窗口
         if (_domMode)
         {
+            // 拟人化参数随配置走（启动时读一次，运行中改设置需重启作答才生效——与间隔参数一致）
+            try
+            {
+                var cfg = AppPaths.Load();
+                _dom.Human.Configure(cfg.HumanLevel, cfg.HumanRevise, cfg.HumanReview);
+            }
+            catch { _dom.Human.Configure(0, false, true); }
+            // 运行期间允许题库随新落盘数据自动刷新（用户反馈：做新题匹配不上）
+            _dom.BankScanDir = dir ?? "";
             // 互斥：OCR 引擎若还在跑，会与 DOM 引擎同时抢窗口/点击（表现为乱点、重复作答）
             _engine.Stop();
             EndDetected = false;
@@ -186,4 +195,12 @@ public sealed class AutoService
         }
         catch { }
     }
+
+    /// <summary>
+    /// 环境自检（只读）。在**线程池**上跑：路由分发在 UI 线程，若在这里同步等待
+    /// 带 SynchronizationContext 的 await 会死锁；Task.Run 里没有同步上下文，安全。
+    /// </summary>
+    public EnvAuditResult AuditEnvironment()
+        => Task.Run(() => EnvAudit.RunAsync(CdpClient.DefaultPort, _domMode ? _dom.LiveCdp : null, _dom.ClickIntervals))
+               .GetAwaiter().GetResult();
 }

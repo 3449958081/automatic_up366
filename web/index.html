@@ -884,6 +884,7 @@ var S = {
   bank: { paper: '', questions: null, bankCount: 0, busy: false, err: '' },
   report: { text: '', chars: 0, html: '', txt: '', busy: false, msg: '' },
   installer: { count: 0, totalMb: 0 },
+  human: { level: 0, revise: false, review: true, errorRate: 0, audit: null, busy: false },
   theme: 'system'
 };
 
@@ -1236,6 +1237,50 @@ function pageReport() {
 }
 
 /* ══ 页面：设置 ════════════════════════════════════════════════════ */
+function auditHtml() {
+  var a = S.human.audit;
+  if (!a) return '<div class="row"><span class="row-desc">还没有检查结果。点「开始检查」。</span></div>';
+  var rows = (a.findings || []).map(function (f) {
+    var cls = f.sev === 'high' ? 'is-bad' : (f.sev === 'mid' ? 'is-warn' : '');
+    var lab = f.sev === 'high' ? '高' : (f.sev === 'mid' ? '注意' : '说明');
+    return '<div class="row" style="align-items:flex-start">' +
+      '<div class="row-main"><div class="row-title">' + esc(f.title) +
+        ' <span class="tag ' + cls + '">' + lab + '</span></div>' +
+        '<div class="row-desc">' + esc(f.detail) + '</div>' +
+        (f.advice ? '<div class="row-desc" style="color:var(--label-3)">→ ' + esc(f.advice) + '</div>' : '') +
+      '</div></div>';
+  }).join('');
+  return '<div class="row"><div class="row-main"><div class="row-title">检查结果 · ' + esc(a.summary) + '</div>' +
+    '<div class="row-desc">' + esc(a.at) + '</div></div></div>' + rows;
+}
+
+async function runAudit() {
+  if (S.human.busy) return;
+  S.human.busy = true; render();
+  try {
+    var j = await api('/api/audit', {}, 40000);
+    if (j.ok === false) { toast(j.msg || '检查失败', 'err'); }
+    else { S.human.audit = j; toast(j.summary); }
+  } catch (e) { toast(e.message, 'err'); }
+  S.human.busy = false; render();
+}
+
+async function cleanTraceLogs() {
+  try {
+    var j = await api('/api/audit/clean', {}, 15000);
+    toast(j.msg || (j.ok ? '已清理' : '清理失败'), j.ok ? 'ok' : 'err');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function saveHumanConf() {
+  api('/api/human/conf', {
+    level: S.human.level,
+    revise: S.human.revise ? 1 : 0,
+    review: S.human.review ? 1 : 0,
+    errorRate: Math.max(0, Math.min(100, parseInt(S.human.errorRate, 10) || 0))
+  }, 10000).catch(function () {});
+}
+
 function pageSettings() {
   var keys = S.keys.list || [];
   var themes = [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']];
@@ -1279,6 +1324,33 @@ function pageSettings() {
         '<div class="row-desc">DOM 与屏幕识别各自独立。DOM 1 秒、识别 20 秒是合适的起点。</div></div>' +
         '<div class="row-value is-mono" style="max-width:none">' + S.ivDom + 's / ' + S.ivOcr + 's</div>' +
         '<button class="btn btn-sm" data-act="edit-iv">修改</button></div>' +
+    '</div>') +
+
+    group('拟人化与环境自检', '<div class="card">' +
+      '<div class="row"><div class="row-main"><div class="row-title">操作拟人 <span class="tag is-warn">Beta</span></div>' +
+        '<div class="row-desc">真人答题会停顿、犹豫、回看。这里控制模拟强度——只影响「怎么点」，不改变「答不答」的判据。' +
+        '<br><b>默认关闭</b>：开启后会明显拉长作答时间（每页多出数秒到十几秒），且仍在改进中，建议先小范围试。</div></div>' +
+        '<div class="seg" data-seg="human">' +
+          [['0', '关'], ['1', '轻'], ['2', '常规'], ['3', '高']].map(function (c) {
+            return '<button data-act="human-level" data-v="' + c[0] + '"' +
+              (S.human.level === +c[0] ? ' class="is-on"' : '') + '>' + c[1] + '</button>';
+          }).join('') +
+        '</div></div>' +
+      '<div class="row"><div class="row-main"><div class="row-title">模拟改选项</div>' +
+        '<div class="row-desc">先点一个干扰项、再改回正确答案（只对高置信题）。<b>默认关</b>：会先产生一个错误答案，第二次点击万一没生效就留下了错项。</div></div>' +
+        '<label class="switch"><input type="checkbox" data-act="human-revise"' + (S.human.revise ? ' checked' : '') + '><span></span></label></div>' +
+      '<div class="row"><div class="row-main"><div class="row-title">模拟回看</div>' +
+        '<div class="row-desc">每页最多一次：向上滚一点再回到原位，像在回忆上一题。</div></div>' +
+        '<label class="switch"><input type="checkbox" data-act="human-review"' + (S.human.review ? ' checked' : '') + '><span></span></label></div>' +
+      '<div class="row"><div class="row-main"><div class="row-title">错误率</div>' +
+        '<div class="row-desc">故意答错的概率。<b>默认 0 = 满分</b>；只在「高置信/答案键」题上按每题概率生效，不会连错一片。</div></div>' +
+        '<input class="input input-sm" type="number" min="0" max="100" step="1" style="width:64px;text-align:right" data-act="human-error-rate" value="' + (S.human.errorRate || 0) + '">' +
+        '<span class="tag" style="margin-left:4px">%</span></div>' +
+      '<div class="row"><div class="row-main"><div class="row-title">环境自检</div>' +
+        '<div class="row-desc">只读检查：调试端口是否外放、客户端命令行是否带调试开关、有无注入模块、页面指纹、作答节奏是否太整齐。</div></div>' +
+        '<button class="btn btn-sm" data-act="audit-run"' + (S.human.busy ? ' disabled' : '') + '>' + (S.human.busy ? '检查中…' : '开始检查') + '</button>' +
+        '<button class="btn btn-sm" data-act="audit-clean">清理日志</button></div>' +
+      auditHtml() +
     '</div>') +
 
     group('导出与数据', '<div class="card">' +
@@ -1513,10 +1585,24 @@ async function doExtract() {
 
 /** 下载：Blob 触发 WebView2 的 DownloadStarting，后端固定落到导出目录，再回读真实路径。
  *  回读必须校验文件名——后端 last 是"最近一次导出"，直接采信会把上一次的旧路径报给用户。 */
+/** 把课程名变成安全的文件名：去掉 Windows 非法字符、压缩空白、限长。
+ *  课程名来自试卷 XML（CourseInfo.Title，后台直接读到的标题），可能包含 「:」「?」「/」等。 */
+function safeCourseName(s, fallback) {
+  var t = String(s || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim();
+  t = t.replace(/^\.+|\.+$/g, '');          // 首尾的点会被 Windows 吃掉
+  if (!t) t = String(fallback || 'course');
+  if (t.length > 80) t = t.slice(0, 80).trim();
+  // Windows 保留名（CON/PRN/AUX/NUL/COM1..9/LPT1..9）不能直接做文件名
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(t)) t = '_' + t;
+  return t;
+}
+
 function dl(id, fmt) {
   var c = (S.lib.results || []).find(function (x) { return x.id === id; });
   if (!c) { toast('找不到这门课程的数据，请重新提取', 'err'); return; }
-  var name = id + (fmt === 'json' ? '.json' : '.html');
+  // 2026-12-06 用户口径：用**我们直接读到的课程名**命名（原来用的是课程 id，看不出是哪份卷子）
+  var title = (c.title || c.Title || '').trim();
+  var name = safeCourseName(title, id) + (fmt === 'json' ? '.json' : '.html');
   var text = fmt === 'json' ? JSON.stringify(c, null, 2) : courseToHtml(c);
   var blob = new Blob([text], { type: fmt === 'json' ? 'application/json' : 'text/html' });
   var url = URL.createObjectURL(blob);
@@ -2030,6 +2116,31 @@ document.addEventListener('click', async function (e) {
       break;
     }
 
+    /* 拟人化 / 环境自检 */
+    case 'human-level': {
+      S.human.level = parseInt(t.dataset.v, 10) || 0;
+      render();
+      saveHumanConf();
+      break;
+    }
+    case 'human-revise': {
+      S.human.revise = !!t.checked;
+      saveHumanConf();
+      break;
+    }
+    case 'human-review': {
+      S.human.review = !!t.checked;
+      saveHumanConf();
+      break;
+    }
+    case 'human-error-rate': {
+      S.human.errorRate = Math.max(0, Math.min(100, parseInt(t.value, 10) || 0));
+      saveHumanConf();
+      break;
+    }
+    case 'audit-run': await runAudit(); break;
+    case 'audit-clean': await cleanTraceLogs(); break;
+
     /* 课程库 */
     case 'scan': doScan(); break;
     case 'extract': doExtract(); break;
@@ -2323,6 +2434,17 @@ async function init() {
       S.conf.minConf = c.minConf || 'mid';
       if (c.intervalMsDom >= 800) S.ivDom = Math.round(c.intervalMsDom / 100) / 10;
       if (c.intervalMs >= 5000) S.ivOcr = Math.round(c.intervalMs / 1000);
+    }
+  } catch (e) {}
+
+  /* 拟人化设置（权威值在 config.json，界面只回显） */
+  try {
+    var h = await api('/api/human/conf', {}, 8000);
+    if (h && h.ok) {
+      S.human.level = typeof h.level === 'number' ? h.level : 0;
+      S.human.revise = !!h.revise;
+      S.human.review = !!h.review;
+      S.human.errorRate = typeof h.errorRate === 'number' ? h.errorRate : 0;
     }
   } catch (e) {}
 

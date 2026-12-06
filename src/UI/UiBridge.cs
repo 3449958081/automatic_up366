@@ -975,4 +975,78 @@ public sealed class UiBridge
         }
         catch (Exception e) { LogErr("ReportExtract", e); return Err("提取作文报告失败: " + e.Message); }
     }
+
+    // ---------- 拟人化 / 环境自检 ----------
+
+    /// <summary>读取拟人化设置。</summary>
+    public string GetHumanConf() => J(new
+    {
+        ok = true,
+        level = _cfg.HumanLevel,
+        revise = _cfg.HumanRevise,
+        review = _cfg.HumanReview,
+        errorRate = _cfg.ErrorRate,
+    });
+
+    /// <summary>保存拟人化设置（level 0-3；revise/review 0/1；errorRate 0-100）。下次开始作答时生效。</summary>
+    public string SetHumanConf(int level, int revise, int review, int errorRate)
+    {
+        _cfg.HumanLevel = Math.Clamp(level, 0, 3);
+        _cfg.HumanRevise = revise != 0;
+        _cfg.HumanReview = review != 0;
+        _cfg.ErrorRate = Math.Clamp(errorRate, 0, 100);
+        AppPaths.Save(_cfg);
+        return J(new
+        {
+            ok = true,
+            msg = "已保存（下次开始自动回答时生效）",
+            level = _cfg.HumanLevel,
+            revise = _cfg.HumanRevise,
+            review = _cfg.HumanReview,
+            errorRate = _cfg.ErrorRate,
+        });
+    }
+
+    /// <summary>环境自检：只读盘点调试端口/注入痕迹/工具特征/页面指纹/节奏。</summary>
+    public string AuditEnv()
+    {
+        try
+        {
+            var r = _auto.AuditEnvironment();
+            return J(new
+            {
+                ok = r.Ok,
+                at = r.At,
+                summary = r.Summary,
+                high = r.High,
+                mid = r.Mid,
+                findings = r.Findings.Select(f => new
+                {
+                    id = f.Id,
+                    sev = f.Severity,
+                    title = f.Title,
+                    detail = f.Detail,
+                    advice = f.Advice,
+                }),
+            });
+        }
+        catch (Exception e) { LogErr("AuditEnv", e); return Err("环境自检失败: " + e.Message); }
+    }
+
+    /// <summary>清理本工具自己的运行日志（不动题库/配置/密钥）。</summary>
+    public string CleanTraceLogs()
+    {
+        try
+        {
+            var (n, bytes) = EnvAudit.CleanTraceLogs();
+            return J(new
+            {
+                ok = true,
+                files = n,
+                bytes,
+                msg = n == 0 ? "没有需要清理的日志" : $"已清理 {n} 个日志文件（{bytes / 1024.0 / 1024.0:0.0} MB）",
+            });
+        }
+        catch (Exception e) { LogErr("CleanTraceLogs", e); return Err("清理失败: " + e.Message); }
+    }
 }

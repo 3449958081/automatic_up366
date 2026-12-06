@@ -54,6 +54,31 @@ public sealed class AppConfig
     /// </summary>
     public string ExportDir { get; set; } = "";
 
+    /// <summary>
+    /// 拟人化强度：0 关 / 1 轻 / 2 常规 / 3 高。**默认 0（关）**。
+    /// 2026-12-05 用户口径：拟人动作会显著拉长作答时间、且当前实现仍不稳，故改为**手动开启**，
+    /// 界面上标注 beta。只影响「怎么点」（延迟、鼠标轨迹、悬停、回看），**不改变作答判据**。
+    /// </summary>
+    public int HumanLevel { get; set; } = 0;
+    /// <summary>是否允许「先点干扰项再改回正确答案」的模拟。**默认关**——
+    /// 改选项会先产生一个错误答案，一旦第二次点击失败就永久留下错项（2026-12-05 用户反馈"怎么还有错误答案"的真因之一）。</summary>
+    public bool HumanRevise { get; set; } = false;
+    /// <summary>是否允许每页一次的小幅回看（上滚再回原位）。</summary>
+    public bool HumanReview { get; set; } = true;
+    /// <summary>
+    /// 错误率（百分比 0–100）。**默认 0 = 满分，绝不故意答错**。
+    /// 用户口径（2026-12-05）：「错误率由人类确定，但是默认满分，因为本校学生要是真错了真要被老师骂」。
+    /// &gt;0 时按每题独立概率故意选择一个干扰项（模拟真人会错），仅作用于**高置信**题；
+    /// 该开关与拟人强度解耦：即使拟人关闭也可单独设置。
+    /// </summary>
+    public int ErrorRate { get; set; } = 0;
+    /// <summary>
+    /// 一次性迁移标记（v2.0.1）：把「拟人默认开（旧默认 HumanLevel=2 / HumanRevise=true）」迁到
+    /// 「默认关」。旧默认值会被持久化进 config.json，光改代码里的初始值对老用户永不生效
+    /// —— 典型的「坏值持久化短路新默认」（项目规则 6）。只迁一次，之后用户主动选 2 会保留。
+    /// </summary>
+    public bool HumanDefaultOffMigrated { get; set; } = false;
+
     [JsonIgnore] public ConfLevel MinConfLevel => ConfLevelEx.Parse(MinConf);
 }
 
@@ -136,6 +161,18 @@ public static class AppPaths
         {
             cfg.IntervalMsDom = 1000;
             Save(cfg);   // 回写自愈：只迁一次，之后不再触发
+        }
+
+        // v2.0.1：拟人默认关（用户口径：「建议将拟人模式设计为手动开启」）。
+        //   老配置里 HumanLevel=2 / HumanRevise=true 是**旧默认值**（用户从没选过），
+        //   光改初始值对这些已落盘的配置无效 → 用一次性标记迁移，并同步关掉「改选项」
+        //   （它会先产生一个错误答案，是"怎么还有错误答案"的来源之一）。
+        if (!cfg.HumanDefaultOffMigrated)
+        {
+            cfg.HumanLevel = 0;
+            cfg.HumanRevise = false;
+            cfg.HumanDefaultOffMigrated = true;
+            Save(cfg);   // 回写：只迁一次，之后用户在界面上选什么都保留
         }
         return cfg;
     }
