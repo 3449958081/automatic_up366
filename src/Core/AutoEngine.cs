@@ -269,7 +269,7 @@ public sealed class AutoEngine : IDisposable
                     bool ended = await SweepDrainAsync(hwnd, label, minConf, token, "本页作答完毕 —— 推进（翻页/提交）");
                     return ended ? RoundOutcome.End : RoundOutcome.Ok;
                 }
-                // v2.1.24：无可点项时兜底检测"提交"——但仅在**没有"下一页"**时（提交与下一页互斥，
+                // 无可点项时兜底检测"提交"——但仅在**没有"下一页"**时（提交与下一页互斥，
                 // 有下一页=还有题要答，不能提前提交；无下一页=最后一页才点提交）
                 if (!lines.Any(IsNextPageLine))
                 {
@@ -302,7 +302,7 @@ public sealed class AutoEngine : IDisposable
         Emit($"第 {Round} 轮: 点击 “{Trunc(hit.Line.Text, 40)}” @(窗口内 {cx},{cy}) 来源={hit.Via} 置信度={hit.Conf}" + (ok ? "" : " 点击失败"));
         if (!ok) return RoundOutcome.Ok;
 
-        // v2.1.20：每次自发点击后立即推进——向下滚动找新题 → 滚到底点"下一页" → 翻页继续。
+        // 每次自发点击后立即推进——向下滚动找新题 → 滚到底点"下一页" → 翻页继续。
         // （原设计只在"页面稳定数轮后突变"才触发补答，点击后不推进，且 PostMessage 滚轮对
         //   Chromium 客户端无效 —— 用户反馈"下滚页面操作不执行"。）
         await Task.Delay(400, token);   // 等点击生效/选中态渲染，避免误判变化
@@ -536,7 +536,7 @@ public sealed class AutoEngine : IDisposable
 
     /// <summary>
     /// 整页补答 / 点击后推进：滚动作答 + 翻页处理，全程不设轮询冷却，单线顺序执行。
-    /// 触发时机（v2.1.20 起两个）：
+    /// 触发时机（两个）：
     ///   ① 页面稳定数轮后突变（客户端自行跳页）—— 整页补答；
     ///   ② 每次自发点击选项后 —— 点击后推进（用户要求：点击后自动下滚 + 点下一页）。
     /// 流程：
@@ -562,7 +562,7 @@ public sealed class AutoEngine : IDisposable
             return (ls, n);
         }
 
-        // v2.1.23：检测"提交"按钮并点击（当前页已作答完全的标志，模糊匹配"提交"二字）。
+        // 检测"提交"按钮并点击（当前页已作答完全的标志，模糊匹配"提交"二字）。
         // 返回 true = 点击提交后确认成绩/提交成功页（整个引擎应终止）。
         async Task<bool> SubmitIfShownAsync(IReadOnlyList<OcrLine> lines)
         {
@@ -592,7 +592,7 @@ public sealed class AutoEngine : IDisposable
             var lastLines = new List<OcrLine>();
             while (!token.IsCancellationRequested)
             {
-                // v2.1.22：天学网题目占屏面积大，单次滚动 3 行幅度不够（用户实测），改 6 行
+                // 天学网题目占屏面积大，单次滚动 3 行幅度不够（用户实测），改 6 行
                 WinApi.ScrollWindow(hwnd, -6);
                 await Task.Delay(320, token);   // 仅滚动渲染缓冲，非轮询冷却
                 var (lines, added) = await OcrAsync();

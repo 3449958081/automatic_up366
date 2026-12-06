@@ -32,7 +32,7 @@ public sealed class AutoService
         var conf = ConfLevelEx.Parse(minConf);
         _domMode = string.Equals(engine, "dom", StringComparison.OrdinalIgnoreCase);
 
-        // v2.1.21：轮询间隔下限保护——OCR 识别一轮通常需数秒，低于 5 秒会与上一轮识别重叠
+        // 轮询间隔下限保护——OCR 识别一轮通常需数秒，低于 5 秒会与上一轮识别重叠
         // （前端已限制，这里兜底防绕过前端/直接改 config.json）。
         // DOM 模式不受此限：一轮 DOM 读取毫秒级完成，下限在 DomEngine 内部（800ms）。
         if (!_domMode && intervalMs < 5000)

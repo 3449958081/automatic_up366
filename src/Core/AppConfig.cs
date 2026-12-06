@@ -73,7 +73,7 @@ public sealed class AppConfig
     /// </summary>
     public int ErrorRate { get; set; } = 0;
     /// <summary>
-    /// 一次性迁移标记（v2.0.1）：把「拟人默认开（旧默认 HumanLevel=2 / HumanRevise=true）」迁到
+    /// 一次性迁移标记：把「拟人默认开（旧默认 HumanLevel=2 / HumanRevise=true）」迁到
     /// 「默认关」。旧默认值会被持久化进 config.json，光改代码里的初始值对老用户永不生效
     /// —— 典型的「坏值持久化短路新默认」（项目规则 6）。只迁一次，之后用户主动选 2 会保留。
     /// </summary>
@@ -163,7 +163,7 @@ public static class AppPaths
             Save(cfg);   // 回写自愈：只迁一次，之后不再触发
         }
 
-        // v2.0.1：拟人默认关（用户口径：「建议将拟人模式设计为手动开启」）。
+        // 拟人默认关（用户口径：「建议将拟人模式设计为手动开启」）。
         //   老配置里 HumanLevel=2 / HumanRevise=true 是**旧默认值**（用户从没选过），
         //   光改初始值对这些已落盘的配置无效 → 用一次性标记迁移，并同步关掉「改选项」
         //   （它会先产生一个错误答案，是"怎么还有错误答案"的来源之一）。

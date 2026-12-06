@@ -152,7 +152,7 @@ public static class BankService
         }
 
         // ---- resources：每个课程 paper.xml（题目 element type="3"）+ correctAnswer.xml（答案按 element id 关联）----
-        // v2.1.19 重写：此前用正则全文匹配 <question_text>/<options>，会把听力材料 attachment CDATA
+        // 重写：此前用正则全文匹配 <question_text>/<options>，会把听力材料 attachment CDATA
         // 内嵌的 XML 也抓进来，导致题干带 "]]>" 残留、选项带 "<![CDATA[...]]>" 包装、题目-选项错位
         // （实测 3 题干 vs 12 options 块），部分课程甚至 0 题入库 —— 用户题匹配不上。
         // 现在：XmlDocument 只取 <element type="3"> 题目节点；<answers> 从 correctAnswer.xml 按 id 关联。

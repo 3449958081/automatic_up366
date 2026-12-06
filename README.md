@@ -107,6 +107,30 @@ CryptoService 解密 ──▶ ScanService 扫描 ──▶ BankService 题库�
 
 按题干与选项内容匹配，不按位置；选项显示顺序被打乱也能命中。置信度分 `high` / `mid` / `low` 三档，只有 ≥ 用户设定档位的匹配才会被点击或采纳。日志记录每次点击的置信度与依据。
 
+### 4.5 拟人化（Beta，默认关闭）
+
+设置页「拟人化与环境自检」可调四档强度（关 / 轻 / 常规 / 高），另有「模拟改选项」「模拟回看」两个开关和一个「错误率」百分比。
+
+**它只改变「怎么点」，不改变「答不答」** —— 能否作答仍只看客户端的 `u3-disable`，答没答仍只看 `u3-selected` / `is-checked`。强度档位影响：瞄准前的停顿时长、鼠标落点抖动、点击后是否甩开鼠标、思考延迟分布、滚轮分段节奏、键入速度。
+
+- 模拟改选项：先点一个干扰项、再改回正确答案，只作用于高置信题。默认关——它会先产生一个真实错误答案，第二次点击万一没生效就留下了错项。
+- 模拟回看：每页最多一次，向上滚一点再回到原位。默认开。
+- 错误率：故意答错的概率，**默认 0 = 满分**。只在高置信 / 答案键题上按每题概率生效，不会连错一片。
+
+开启后每页作答明显变慢（每页多出数秒到十几秒），且仍在改进中，建议先小范围试。
+
+### 4.6 音频同步作答（拟人开启时）
+
+带听力的课程页，若页面提供音频播放器，会先探测总时长，再按题目数量把时长均分，第 i 题在第 i 段快结束时作答。偏移量取正态分布，硬截断在 ±10% 段长内。
+
+**只有一道题时特殊处理**：目标点直接钉在音频结束时刻，不加偏移，即听完再答。
+
+### 4.7 环境自检（只读）
+
+设置页可跑一次只读体检，检查六个面：调试端口监听地址（9222 页面 CDP / 9229 主进程 inspect）、客户端命令行是否带调试开关、客户端模块注入痕迹、工具自身特征（进程 / 窗口 / 数据目录 / 互斥量 / 卸载表）、页面侧指纹（`navigator.webdriver` / 焦点 / 遗留全局变量）、作答节奏是否过于整齐。
+
+结论分三档：`high`（可直接被检测）/ `mid`（可能引起注意）/ `info`（现状说明）。同页提供「清理日志」，只删本工具自己的日志文件（`session*.log` / `bridge.log` / `startup_state.txt`）。
+
 ---
 
 ## 5. 下载接管（抓题库）
@@ -144,6 +168,8 @@ src/
     BankService.cs         题库构建、索引、查询
     Matcher.cs             题干/选项匹配与置信度
     DomEngine.cs           CDP 直连作答
+    HumanBehavior.cs       拟人化行为（鼠标轨迹 / 停顿 / 回看 / 逐字键入）
+    EnvAudit.cs            环境自检（只读六面体检 + 只删自己的日志）
     CdpClient.cs           CDP 传输
     AutoEngine.cs          OCR 作答循环
     OcrService.cs          Tesseract 封装
@@ -163,7 +189,7 @@ web/index.html             WebView2 界面（postMessage 请求-响应）
 installer.iss              Inno Setup 打包脚本
 ```
 
-前后端接口集中登记在 `MainForm.BuildRouteTable()`（当前 43 条）。新增接口需同时改三处：路由表、`UiBridge` 实现、前端 `api()` 调用（走 WebView2 `postMessage` 请求-响应，没有 `fetch` 白名单）；漏字段不会报错，而是让后端读到默认值静默走默认分支。`_research/audit.py` 会交叉核对前端 `api()` 路径、后端路由与参数字段，跑 `--selftest` 可验证该判据本身没有假绿。
+前后端接口集中登记在 `MainForm.BuildRouteTable()`（当前 47 条）。新增接口需同时改三处：路由表、`UiBridge` 实现、前端 `api()` 调用（走 WebView2 `postMessage` 请求-响应，没有 `fetch` 白名单）；漏字段不会报错，而是让后端读到默认值静默走默认分支。`_research/audit.py` 会交叉核对前端 `api()` 路径、后端路由与参数字段，跑 `--selftest` 可验证该判据本身没有假绿。
 
 课程目录监视是**后端职责**：`CourseWatchService` 自持一份「开启时的课程快照」，按课程 id + 目录 mtime 判定新到/更新，经 `MainForm.OnCourseWatchChanged` 用 `PostWebMessageAsString` 推 `scan-changed`。前端只订阅、重取数据，不定时、不比对时间。它和 `ScanService.IsNew`（相对用户手动「设为基线」）语义不同，不要混用。目录暂时读不到时保留旧快照跳过本轮，避免恢复后把全部课程误报成新到。
 
@@ -199,7 +225,11 @@ ISCC.exe installer.iss
   "scanDir": "",
   "exportDir": "",
   "firstRunDone": false,
-  "watchEnabled": false
+  "watchEnabled": false,
+  "humanLevel": 0,
+  "humanRevise": false,
+  "humanReview": true,
+  "errorRate": 0
 }
 ```
 
@@ -213,6 +243,10 @@ ISCC.exe installer.iss
 | `exportDir` | 导出目录，留空用 `Downloads\TxwExtract` |
 | `firstRunDone` | 首次启动须知是否已确认 |
 | `watchEnabled` | 课程目录后台监视开关；为 true 时启动自动恢复（目录取 `scanDir`） |
+| `humanLevel` | 拟人化强度：`0` 关 / `1` 轻 / `2` 常规 / `3` 高。**默认 0（关）** |
+| `humanRevise` | 是否模拟改选项，默认 `false`（关） |
+| `humanReview` | 是否模拟回看，默认 `true`（开） |
+| `errorRate` | 故意答错概率（0–100），**默认 0 = 满分** |
 
 读取时会校验路径可用性：不存在的盘符/无权限目录回退默认；界面写入不可写目录会被拒绝而不是存进去。
 

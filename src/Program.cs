@@ -533,7 +533,7 @@ internal static class Program
         }
 
 
-        // v2.1.18 修 740：manifest 已改回 asInvoker（进程必然能启动，杜绝 CreateProcess 阶段
+        // 修 740：manifest 已改回 asInvoker（进程必然能启动，杜绝 CreateProcess 阶段
         // 的 ERROR_ELEVATION_REQUIRED），提权改在主入口做——非管理员则用 runas 重新启动自身：
         // 弹 UAC 提框，用户点"是"后新进程以管理员身份运行（才能向管理员运行的天学网客户端
         // 注入 SendInput/PostMessage，否则 UIPI 静默拦截"截图正常但点击无效"）。

@@ -85,7 +85,7 @@ public static class WinApi
 
     /// <summary>
     /// 向窗口投递滚轮消息。deltaLines 负 = 向下滚动。
-    /// v2.1.20：天学网客户端为 Chromium 自绘窗口，不响应 PostMessage(WM_MOUSEWHEEL)（与点击同理，
+    /// 天学网客户端为 Chromium 自绘窗口，不响应 PostMessage(WM_MOUSEWHEEL)（与点击同理，
     /// 记忆实测"PostMessage 对 Chromium 不可靠"），原实现导致"下滚页面操作不执行"。
     /// 改为前台 SendInput 滚轮：先把光标移到窗口中心（滚轮消息投递到光标下窗口），
     /// 再发送 MOUSEEVENTF_WHEEL —— 与 ClickAt 前台点击同机制，Chromium 必响应。

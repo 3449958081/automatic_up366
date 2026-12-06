@@ -7,7 +7,7 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <!-- v2.1.18 起：改为 asInvoker（而非 requireAdministrator）。
+        <!-- ：改为 asInvoker（而非 requireAdministrator）。
              原因：requireAdministrator 时若 .lnk 快捷方式未勾"以管理员身份运行"，
              双击图标会以 asInvoker CreateProcess 直接被系统拒绝（错误码 740，
              弹"无法执行文件"），进程根本起不来，Main() 内的自我提权代码没有执行机会。

@@ -12,7 +12,7 @@ namespace TxwExtract.Core;
 public sealed record OcrLine(string Text, int X, int Y, int W, int H);
 
 /// <summary>
-/// OCR 服务：仅内置 Tesseract（v2.1.14 起彻底移除 WinRT，按用户要求）。
+/// OCR 服务：仅内置 Tesseract（彻底移除 WinRT，按用户要求）。
 /// Process 调 tesseract.exe（随安装包内置，无需联网），--psm 3 -l chi_sim+eng tsv，
 /// 输出坐标即原图像素。失败直接抛异常（上层日志可见），无任何静默回退。
 ///

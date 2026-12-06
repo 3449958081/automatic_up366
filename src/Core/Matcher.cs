@@ -166,7 +166,7 @@ public static class Matcher
     {
         var qs = new List<(int, string, List<string>)>();
         (int No, string Qt, List<string> Opts)? cur = null;
-        // v2.1.19：听力长对话等题型的小题题干常常不带题号（如 "What benefit of staying in nature...?"），
+        // 听力长对话等题型的小题题干常常不带题号（如 "What benefit of staying in nature...?"），
         // 原先只认数字题号导致整屏解析出 0 题 → 永远"未找到满足置信度门槛"。补充规则：
         // 以疑问词开头的行且（当前无题 或 当前题已有选项=上一题已结束）→ 视为新题题干。
         var mwRe = new Regex(@"^(what|which|why|who|whom|whose|where|when|how|does|do|is|are|can|will)\b(.{3,150})$", RegexOptions.IgnoreCase);
